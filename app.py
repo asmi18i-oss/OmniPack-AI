@@ -6,8 +6,12 @@ import secrets
 import html
 import random
 import json
+import re
+import base64
+import imaplib
+import email
+from email.header import decode_header
 import urllib.request
-from urllib.parse import quote
 from datetime import datetime, timedelta
 import pandas as pd
 
@@ -15,8 +19,8 @@ import pandas as pd
 # PAGE CONFIGURATION (Must be first Streamlit call)
 # ==============================================================================
 st.set_page_config(
-    page_title="OmniPack AI | Multi-Channel Order, Voice AI Copilot & Seller OS",
-    page_icon="🤖",
+    page_title="OmniPack AI | Multi-Channel Order Sync, Gmail Parser & Baby Voice Copilot",
+    page_icon="👶",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -63,10 +67,10 @@ def password_strength(password: str) -> tuple[str, str]:
     if any(c in "!@#$%^&*()-_=+[]{}|;:,.<>?/" for c in password):
         score += 1
     if score <= 1:
-        return "Weak", "#EF4444"
+        return "Weak", "#DC2626"
     if score <= 3:
-        return "Medium", "#38BDF8"
-    return "Strong", "#10B981"
+        return "Medium", "#2563EB"
+    return "Strong", "#059669"
 
 
 def create_persistent_session(user_dict: dict):
@@ -264,7 +268,7 @@ def init_db() -> bool:
         seed_inv = [
             ("SKU-LED-300", "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led", 24, 165.0, 449.0, 1, 1, 1, 1, now_str),
             ("SKU-PLT-012", "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant", 4, 210.0, 599.0, 1, 1, 1, 1, now_str),
-            ("SKU-JKT-804", "Men Quilted Windproof Bomber Winter Jacket", "Matte Black • Size L", "jacket", 15, 420.0, 999.0, 1, 1, 1, 1, now_str),
+            ("SKU-JKT-804", "Men Quilted Windproof Bomber Winter Jacket", "Royal Navy • Size L", "jacket", 15, 420.0, 999.0, 1, 1, 1, 1, now_str),
             ("SKU-KID-209", "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids", 9, 260.0, 649.0, 1, 1, 1, 1, now_str),
         ]
         cur.executemany(
@@ -283,7 +287,7 @@ def init_db() -> bool:
             ),
             (
                 "AMZ-408-7721", "AMZ99201458IN", "Amazon", "SKU-JKT-804",
-                "Men Quilted Windproof Bomber Winter Jacket", "Matte Black • Size L", "jacket",
+                "Men Quilted Windproof Bomber Winter Jacket", "Royal Navy • Size L", "jacket",
                 1, "Rohan Verma", "New Delhi, DL", "110024", "Prepaid",
                 999.0, 420.0, 25.0, 145.0, 85.0, "Low", "New Alert", "Unassigned", 0,
                 (base_time - timedelta(minutes=14)).strftime("%Y-%m-%d %H:%M"),
@@ -342,129 +346,286 @@ def init_db() -> bool:
 
 
 # ==============================================================================
-# 3D CYBER-CYAN LOGO, ALWAYS-MOVING MINI-ROBOT & PRODUCT SVG GENERATORS
+# GMAIL ORDER EMAIL PARSER ENGINE (IMAP INBOX + RAW EMAIL AUTO-EXTRACTOR)
 # ==============================================================================
-def get_3d_logo_svg(size: int = 84) -> str:
+def parse_order_email_text(raw_text: str, sender_hint: str = "") -> dict:
+    combined = f"{sender_hint}\n{raw_text}"
+    low = combined.lower()
+
+    if "meesho" in low or "msh-" in low:
+        platform = "Meesho"
+        prefix = "MSH"
+    elif "amazon" in low or "amz-" in low or "408-" in low:
+        platform = "Amazon"
+        prefix = "AMZ"
+    elif "flipkart" in low or "flk-" in low or "od3" in low:
+        platform = "Flipkart"
+        prefix = "FLK"
+    else:
+        platform = "D2C Website"
+        prefix = "WEB"
+
+    oid_match = re.search(
+        r"(?:order\s*(?:id|no|number|#)?\s*[:#-]?\s*)([A-Z0-9-]{6,22})",
+        combined,
+        re.IGNORECASE,
+    )
+    order_id = oid_match.group(1).upper() if oid_match else f"{prefix}-{random.randint(10000, 99999)}"
+
+    awb_match = re.search(
+        r"(?:awb|tracking|waybill)\s*(?:no|number|id|#)?\s*[:#-]?\s*([A-Z0-9]{8,20})",
+        combined,
+        re.IGNORECASE,
+    )
+    awb_number = awb_match.group(1).upper() if awb_match else f"AWB{random.randint(10000000, 99999999)}IN"
+
+    qty_match = re.search(r"(?:qty|quantity|units?)\s*[:=-]?\s*(\d+)", combined, re.IGNORECASE)
+    qty = int(qty_match.group(1)) if qty_match else 1
+    qty = max(1, min(qty, 50))
+
+    price_match = re.search(r"(?:₹|rs\.?|inr|amount|total|price)\s*[:=-]?\s*([0-9,]+(?:\.\d{1,2})?)", combined, re.IGNORECASE)
+    extracted_price = float(price_match.group(1).replace(",", "")) if price_match else 0.0
+
+    pin_match = re.search(r"\b([1-9][0-9]{5})\b", combined)
+    pincode = pin_match.group(1) if pin_match else "834001"
+
+    cust_match = re.search(r"(?:customer|buyer|ship\s*to|name)\s*[:=-]\s*([A-Za-z ]{3,32})", combined, re.IGNORECASE)
+    customer_name = cust_match.group(1).strip().title() if cust_match else "Online Buyer"
+
+    city_match = re.search(r"(?:city|location|address)\s*[:=-]\s*([A-Za-z ,]{3,32})", combined, re.IGNORECASE)
+    city = city_match.group(1).strip().title() if city_match else "Ranchi, JH"
+
+    payment_mode = "COD" if re.search(r"\b(cod|cash on delivery)\b", low) else "Prepaid"
+    rto_risk = "High RTO" if (payment_mode == "COD" and platform == "D2C Website") else ("Medium" if payment_mode == "COD" else "Low")
+
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        inv_df = pd.read_sql_query("SELECT * FROM inventory", conn)
+
+    matched_row = None
+    if not inv_df.empty:
+        for _, r in inv_df.iterrows():
+            if r["sku"].lower() in low:
+                matched_row = r
+                break
+        if matched_row is None:
+            for _, r in inv_df.iterrows():
+                words = [w for w in r["product_name"].lower().split() if len(w) > 3]
+                if any(w in low for w in words):
+                    matched_row = r
+                    break
+        if matched_row is None:
+            matched_row = inv_df.iloc[0]
+
+    if matched_row is not None:
+        sku = matched_row["sku"]
+        product_name = matched_row["product_name"]
+        variant = matched_row["variant"]
+        icon_type = matched_row["icon_type"]
+        unit_cost = float(matched_row["unit_cost"])
+        default_sell = float(matched_row["selling_price"]) * qty
+    else:
+        sku = "SKU-GEN-101"
+        product_name = "E-Commerce Catalog Item"
+        variant = "Standard"
+        icon_type = "led"
+        unit_cost = 200.0
+        default_sell = 499.0 * qty
+
+    selling_price = extracted_price if extracted_price > 0 else default_sell
+    product_cost = round(unit_cost * qty, 2)
+    packaging_cost = 20.0
+    platform_fee = round(selling_price * (0.09 if platform == "Meesho" else 0.14 if platform in ("Amazon", "Flipkart") else 0.03), 2)
+    gst_amount = round(selling_price * 0.085, 2)
+
+    return {
+        "order_id": order_id,
+        "awb_number": awb_number,
+        "platform": platform,
+        "sku": sku,
+        "product_name": product_name,
+        "variant": variant,
+        "icon_type": icon_type,
+        "qty": qty,
+        "customer_name": customer_name,
+        "city": city,
+        "pincode": pincode,
+        "payment_mode": payment_mode,
+        "selling_price": selling_price,
+        "product_cost": product_cost,
+        "packaging_cost": packaging_cost,
+        "platform_fee": platform_fee,
+        "gst_amount": gst_amount,
+        "rto_risk": rto_risk,
+    }
+
+
+def save_parsed_order_to_db(parsed: dict) -> bool:
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM orders WHERE order_id = ?", (parsed["order_id"],))
+        if cur.fetchone():
+            return False
+        cur.execute(
+            """
+            INSERT INTO orders (
+                order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                qty, customer_name, city, pincode, payment_mode, selling_price,
+                product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
+                status, packed_by, proof_recorded, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                parsed["order_id"], parsed["awb_number"], parsed["platform"], parsed["sku"],
+                parsed["product_name"], parsed["variant"], parsed["icon_type"],
+                parsed["qty"], parsed["customer_name"], parsed["city"], parsed["pincode"],
+                parsed["payment_mode"], parsed["selling_price"], parsed["product_cost"],
+                parsed["packaging_cost"], parsed["platform_fee"], parsed["gst_amount"],
+                parsed["rto_risk"], "New Alert", "Gmail Parser Auto-Sync", 0,
+                datetime.now().strftime("%Y-%m-%d %H:%M"),
+            ),
+        )
+        cur.execute(
+            "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), last_synced = ? WHERE sku = ?",
+            (parsed["qty"], datetime.now().strftime("%Y-%m-%d %H:%M"), parsed["sku"]),
+        )
+        conn.commit()
+    return True
+
+
+def fetch_real_gmail_orders(gmail_user: str, app_password: str, max_emails: int = 15) -> tuple[int, str]:
+    imported_count = 0
+    try:
+        mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+        mail.login(gmail_user.strip(), app_password.strip().replace(" ", ""))
+        mail.select("inbox")
+
+        status, messages = mail.search(None, "ALL")
+        if status != "OK" or not messages[0]:
+            mail.logout()
+            return 0, "Inbox connected, but no messages found."
+
+        mail_ids = messages[0].split()[-max_emails:]
+        for mid in reversed(mail_ids):
+            res, msg_data = mail.fetch(mid, "(RFC822)")
+            if res != "OK":
+                continue
+            for response_part in msg_data:
+                if isinstance(response_part, tuple):
+                    msg = email.message_from_bytes(response_part[1])
+                    raw_subj = msg.get("Subject", "")
+                    decoded_parts = decode_header(raw_subj)
+                    subject = ""
+                    for part, enc in decoded_parts:
+                        if isinstance(part, bytes):
+                            subject += part.decode(enc or "utf-8", errors="ignore")
+                        else:
+                            subject += str(part)
+                    sender = str(msg.get("From", ""))
+
+                    check_header = f"{sender} {subject}".lower()
+                    if any(k in check_header for k in ["amazon", "flipkart", "meesho", "order", "ship", "dispatch"]):
+                        body_text = ""
+                        if msg.is_multipart():
+                            for part in msg.walk():
+                                if part.get_content_type() == "text/plain":
+                                    payload = part.get_payload(decode=True)
+                                    if payload:
+                                        body_text += payload.decode("utf-8", errors="ignore")
+                        else:
+                            payload = msg.get_payload(decode=True)
+                            if payload:
+                                body_text = payload.decode("utf-8", errors="ignore")
+
+                        parsed = parse_order_email_text(f"{subject}\n{body_text}", sender)
+                        if save_parsed_order_to_db(parsed):
+                            imported_count += 1
+
+        mail.logout()
+        return imported_count, f"Successfully scanned Gmail & imported {imported_count} new order(s)!"
+    except imaplib.IMAP4.error:
+        return 0, "Gmail authentication failed. Please verify your 16-digit Google App Password."
+    except Exception as ex:
+        return 0, f"Connection notice: {ex}"
+
+
+# ==============================================================================
+# ROYAL SAPPHIRE 3D LOGO & PRODUCT CARDS
+# ==============================================================================
+def get_3d_logo_svg(size: int = 76) -> str:
     return (
         f'<svg width="{size}" height="{size}" viewBox="0 0 110 110" fill="none" xmlns="http://www.w3.org/2000/svg">'
         '<defs>'
-        '<linearGradient id="cyTop" x1="15" y1="10" x2="95" y2="50" gradientUnits="userSpaceOnUse">'
-        '<stop offset="0%" stop-color="#67E8F9"/><stop offset="55%" stop-color="#00E5FF"/><stop offset="100%" stop-color="#0284C7"/>'
+        '<linearGradient id="rbTop" x1="15" y1="10" x2="95" y2="50" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#60A5FA"/><stop offset="55%" stop-color="#2563EB"/><stop offset="100%" stop-color="#1D4ED8"/>'
         '</linearGradient>'
-        '<linearGradient id="cyLeft" x1="15" y1="34" x2="55" y2="98" gradientUnits="userSpaceOnUse">'
-        '<stop offset="0%" stop-color="#1E293B"/><stop offset="100%" stop-color="#060A12"/>'
+        '<linearGradient id="rbLeft" x1="15" y1="34" x2="55" y2="98" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#4F46E5"/><stop offset="100%" stop-color="#1E1B4B"/>'
         '</linearGradient>'
-        '<linearGradient id="cyRight" x1="55" y1="34" x2="95" y2="98" gradientUnits="userSpaceOnUse">'
-        '<stop offset="0%" stop-color="#0EA5E9"/><stop offset="100%" stop-color="#1D4ED8"/>'
+        '<linearGradient id="rbRight" x1="55" y1="34" x2="95" y2="98" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#0284C7"/>'
         '</linearGradient>'
-        '<linearGradient id="cyCheck" x1="66" y1="64" x2="104" y2="102" gradientUnits="userSpaceOnUse">'
+        '<linearGradient id="rbCheck" x1="66" y1="64" x2="104" y2="102" gradientUnits="userSpaceOnUse">'
         '<stop offset="0%" stop-color="#10B981"/><stop offset="100%" stop-color="#059669"/>'
         '</linearGradient>'
         '</defs>'
-        '<circle cx="55" cy="55" r="51" fill="rgba(0,229,255,0.12)" stroke="#00E5FF" stroke-width="2.2"/>'
-        '<circle cx="55" cy="55" r="44" fill="rgba(6,10,18,0.9)" stroke="rgba(56,189,248,0.45)" stroke-width="1.2"/>'
-        '<polygon points="55,14 92,34 55,54 18,34" fill="url(#cyTop)" stroke="#E0F2FE" stroke-width="1.2"/>'
-        '<polygon points="18,34 55,54 55,94 18,74" fill="url(#cyLeft)" stroke="#00E5FF" stroke-width="1.3"/>'
-        '<polygon points="92,34 55,54 55,94 92,74" fill="url(#cyRight)" stroke="#7DD3FC" stroke-width="1.2"/>'
-        '<polygon points="36,24 74,44 67,48 29,28" fill="rgba(255,255,255,0.68)"/>'
-        '<circle cx="84" cy="82" r="18" fill="url(#cyCheck)" stroke="#060A12" stroke-width="3.5"/>'
+        '<circle cx="55" cy="55" r="51" fill="#EFF6FF" stroke="#2563EB" stroke-width="2.5"/>'
+        '<polygon points="55,15 91,34 55,53 19,34" fill="url(#rbTop)" stroke="#FFFFFF" stroke-width="1.5"/>'
+        '<polygon points="19,34 55,53 55,93 19,74" fill="url(#rbLeft)" stroke="#93C5FD" stroke-width="1.2"/>'
+        '<polygon points="91,34 55,53 55,93 91,74" fill="url(#rbRight)" stroke="#E0F2FE" stroke-width="1.2"/>'
+        '<polygon points="36,24 74,44 67,48 29,28" fill="rgba(255,255,255,0.75)"/>'
+        '<circle cx="84" cy="82" r="18" fill="url(#rbCheck)" stroke="#FFFFFF" stroke-width="3.5"/>'
         '<path d="M76 82L82 88L93 76" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>'
         '</svg>'
     )
 
 
-def get_animated_mini_robot_html() -> str:
-    return (
-        '<div class="omnibot-stage">'
-        '<div class="omnibot-float">'
-        '<svg width="96" height="96" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">'
-        '<defs>'
-        '<linearGradient id="botBody" x1="25" y1="20" x2="95" y2="105" gradientUnits="userSpaceOnUse">'
-        '<stop offset="0%" stop-color="#1E293B"/><stop offset="100%" stop-color="#090D16"/>'
-        '</linearGradient>'
-        '<linearGradient id="botVisor" x1="34" y1="36" x2="86" y2="62" gradientUnits="userSpaceOnUse">'
-        '<stop offset="0%" stop-color="#00E5FF"/><stop offset="100%" stop-color="#10B981"/>'
-        '</linearGradient>'
-        '</defs>'
-        '<!-- Antenna -->'
-        '<line x1="60" y1="10" x2="60" y2="24" stroke="#00E5FF" stroke-width="3.5" stroke-linecap="round"/>'
-        '<circle class="bot-antenna" cx="60" cy="9" r="5.5" fill="#00E5FF"/>'
-        '<!-- Left Waving Arm -->'
-        '<g class="bot-arm-left">'
-        '<rect x="14" y="64" width="14" height="26" rx="7" fill="#0EA5E9" stroke="#7DD3FC" stroke-width="1.5"/>'
-        '<circle cx="21" cy="92" r="5" fill="#10B981"/>'
-        '</g>'
-        '<!-- Right Arm -->'
-        '<g class="bot-arm-right">'
-        '<rect x="92" y="64" width="14" height="26" rx="7" fill="#0EA5E9" stroke="#7DD3FC" stroke-width="1.5"/>'
-        '<circle cx="99" cy="92" r="5" fill="#10B981"/>'
-        '</g>'
-        '<!-- Robot Head -->'
-        '<rect x="28" y="23" width="64" height="42" rx="16" fill="url(#botBody)" stroke="#00E5FF" stroke-width="2.4"/>'
-        '<!-- Glowing Face Visor -->'
-        '<rect x="35" y="31" width="50" height="25" rx="10" fill="#04070D" stroke="#38BDF8" stroke-width="1.5"/>'
-        '<!-- Blinking Eyes -->'
-        '<ellipse class="bot-eye" cx="48" cy="43" rx="5.5" ry="6.5" fill="url(#botVisor)"/>'
-        '<ellipse class="bot-eye" cx="72" cy="43" rx="5.5" ry="6.5" fill="url(#botVisor)"/>'
-        '<!-- Smile Arc -->'
-        '<path d="M54 50 Q60 54 66 50" stroke="#10B981" stroke-width="2.4" stroke-linecap="round"/>'
-        '<!-- Robot Torso -->'
-        '<rect x="33" y="68" width="54" height="32" rx="13" fill="url(#botBody)" stroke="#38BDF8" stroke-width="2"/>'
-        '<rect x="44" y="76" width="32" height="14" rx="6" fill="#04070D" stroke="#10B981" stroke-width="1.4"/>'
-        '<circle class="bot-core" cx="53" cy="83" r="3" fill="#00E5FF"/>'
-        '<circle class="bot-core" cx="60" cy="83" r="3" fill="#10B981"/>'
-        '<circle class="bot-core" cx="67" cy="83" r="3" fill="#38BDF8"/>'
-        '<!-- Hover Thruster Base -->'
-        '<path d="M45 101 H75 L69 108 H51 Z" fill="#00E5FF"/>'
-        '</svg>'
-        '</div>'
-        '<div class="omnibot-shadow"></div>'
-        '<div style="font-size:0.95rem;font-weight:900;color:#00E5FF;margin-top:4px;">OmniBot AI Assistant</div>'
-        '<div style="font-size:0.76rem;font-weight:800;color:#6EE7B7;">● Voice & App Copilot Active</div>'
-        '</div>'
-    )
-
-
-def get_product_svg(icon_type: str) -> str:
+def get_product_card_visual(icon_type: str, tag_text: str = "Verified SKU") -> str:
     if icon_type == "led":
-        return (
+        svg = (
             '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
-            '<rect width="80" height="80" rx="16" fill="#0B1324" stroke="#00E5FF" stroke-width="2"/>'
-            '<line x1="12" y1="16" x2="68" y2="16" stroke="#94A3B8" stroke-width="2.5"/>'
-            '<line x1="22" y1="16" x2="22" y2="56" stroke="#38BDF8" stroke-width="2" stroke-dasharray="3 2"/>'
-            '<line x1="40" y1="16" x2="40" y2="64" stroke="#FACC15" stroke-width="2" stroke-dasharray="3 2"/>'
-            '<line x1="58" y1="16" x2="58" y2="52" stroke="#38BDF8" stroke-width="2" stroke-dasharray="3 2"/>'
-            '<circle cx="22" cy="58" r="5.5" fill="#00E5FF"/>'
-            '<circle cx="40" cy="66" r="6" fill="#FEF08A"/>'
-            '<circle cx="58" cy="54" r="5.5" fill="#00E5FF"/>'
+            '<rect width="80" height="80" rx="14" fill="#EEF2FF"/>'
+            '<line x1="12" y1="16" x2="68" y2="16" stroke="#4F46E5" stroke-width="3"/>'
+            '<line x1="22" y1="16" x2="22" y2="56" stroke="#2563EB" stroke-width="2" stroke-dasharray="3 2"/>'
+            '<line x1="40" y1="16" x2="40" y2="64" stroke="#F59E0B" stroke-width="2" stroke-dasharray="3 2"/>'
+            '<line x1="58" y1="16" x2="58" y2="52" stroke="#2563EB" stroke-width="2" stroke-dasharray="3 2"/>'
+            '<circle cx="22" cy="58" r="6" fill="#F59E0B"/>'
+            '<circle cx="40" cy="66" r="6.5" fill="#FBBF24"/>'
+            '<circle cx="58" cy="54" r="6" fill="#F59E0B"/>'
             '</svg>'
         )
-    if icon_type == "plant":
-        return (
+    elif icon_type == "plant":
+        svg = (
             '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
-            '<rect width="80" height="80" rx="16" fill="#071F1A" stroke="#10B981" stroke-width="2"/>'
-            '<polygon points="27,48 53,48 48,70 32,70" fill="#F8FAFC"/>'
-            '<path d="M40 48 C28 36, 18 32, 16 20 C28 24, 36 34, 40 48Z" fill="#34D399"/>'
-            '<path d="M40 48 C52 36, 62 32, 64 20 C52 24, 44 34, 40 48Z" fill="#10B981"/>'
-            '<path d="M40 48 C36 30, 38 18, 40 12 C42 18, 44 30, 40 48Z" fill="#6EE7B7"/>'
+            '<rect width="80" height="80" rx="14" fill="#ECFDF5"/>'
+            '<polygon points="27,48 53,48 48,70 32,70" fill="#1E293B"/>'
+            '<path d="M40 48 C28 36, 18 32, 16 20 C28 24, 36 34, 40 48Z" fill="#10B981"/>'
+            '<path d="M40 48 C52 36, 62 32, 64 20 C52 24, 44 34, 40 48Z" fill="#059669"/>'
+            '<path d="M40 48 C36 30, 38 18, 40 12 C42 18, 44 30, 40 48Z" fill="#34D399"/>'
             '</svg>'
         )
-    if icon_type == "jacket":
-        return (
+    elif icon_type == "jacket":
+        svg = (
             '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
-            '<rect width="80" height="80" rx="16" fill="#0B1324" stroke="#38BDF8" stroke-width="2"/>'
-            '<path d="M26 20 L34 15 L46 15 L54 20 L65 34 L57 42 L52 35 L52 64 L28 64 L28 35 L23 42 L15 34 Z" fill="#00E5FF"/>'
-            '<line x1="40" y1="16" x2="40" y2="64" stroke="#060A12" stroke-width="3"/>'
-            '<line x1="29" y1="32" x2="51" y2="32" stroke="#060A12" stroke-width="2"/>'
-            '<line x1="29" y1="46" x2="51" y2="46" stroke="#060A12" stroke-width="2"/>'
+            '<rect width="80" height="80" rx="14" fill="#EFF6FF"/>'
+            '<path d="M26 20 L34 15 L46 15 L54 20 L65 34 L57 42 L52 35 L52 64 L28 64 L28 35 L23 42 L15 34 Z" fill="#2563EB"/>'
+            '<line x1="40" y1="16" x2="40" y2="64" stroke="#FFFFFF" stroke-width="2.5"/>'
+            '<line x1="29" y1="32" x2="51" y2="32" stroke="#93C5FD" stroke-width="2"/>'
+            '<line x1="29" y1="46" x2="51" y2="46" stroke="#93C5FD" stroke-width="2"/>'
+            '</svg>'
+        )
+    else:
+        svg = (
+            '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
+            '<rect width="80" height="80" rx="14" fill="#F0F9FF"/>'
+            '<path d="M26 22 L40 16 L54 22 L60 34 L52 38 L49 32 L49 62 L31 62 L31 32 L28 38 L20 34 Z" fill="#1E3A8A"/>'
+            '<circle cx="40" cy="36" r="7" fill="#FFFFFF"/>'
             '</svg>'
         )
     return (
-        '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
-        '<rect width="80" height="80" rx="16" fill="#10182B" stroke="#818CF8" stroke-width="2"/>'
-        '<path d="M26 22 L40 16 L54 22 L60 34 L52 38 L49 32 L49 62 L31 62 L31 32 L28 38 L20 34 Z" fill="#60A5FA"/>'
-        '<circle cx="40" cy="36" r="6.5" fill="#060A12"/>'
-        '</svg>'
+        '<div style="position:relative;background:#F8FAFC;border:1.5px solid #CBD5E1;border-radius:16px;padding:8px;text-align:center;min-width:98px;">'
+        f'<div style="background:#2563EB;color:#FFFFFF;font-size:0.65rem;font-weight:900;padding:2px 8px;border-radius:999px;margin-bottom:5px;display:inline-block;">{html.escape(tag_text)}</div>'
+        f'<div>{svg}</div>'
+        '</div>'
     )
 
 
@@ -513,8 +674,8 @@ def generate_4x6_slip_html(orders_list: list[dict], store_name: str) -> str:
 <meta charset="utf-8">
 <title>OmniPack AI - 4x6 Thermal Shipping Labels</title>
 <style>
-  body {{ font-family: Arial, sans-serif; background: #060a12; padding: 16px; }}
-  .print-btn {{ background: #00e5ff; color: #060a12; border: none; padding: 12px 20px; border-radius: 8px; font-weight: 900; cursor: pointer; margin-bottom: 16px; font-size: 15px; }}
+  body {{ font-family: Arial, sans-serif; background: #f1f5f9; padding: 16px; }}
+  .print-btn {{ background: #2563eb; color: #fff; border: none; padding: 12px 20px; border-radius: 8px; font-weight: 900; cursor: pointer; margin-bottom: 16px; font-size: 15px; }}
   .label-sheet {{
     width: 384px; min-height: 560px; background: #fff; border: 3px solid #000;
     padding: 14px; margin-bottom: 20px; box-sizing: border-box; page-break-after: always;
@@ -543,72 +704,116 @@ def generate_4x6_slip_html(orders_list: list[dict], store_name: str) -> str:
 </html>"""
 
 
+def generate_profit_report_html(orders_df: pd.DataFrame, store_name: str) -> str:
+    gross = float(orders_df["selling_price"].sum()) if not orders_df.empty else 0.0
+    fees = float((orders_df["platform_fee"] + orders_df["gst_amount"] + orders_df["packaging_cost"]).sum()) if not orders_df.empty else 0.0
+    cost = float(orders_df["product_cost"].sum()) if not orders_df.empty else 0.0
+    net = float(orders_df["net_profit"].sum()) if not orders_df.empty else 0.0
+
+    rows_html = ""
+    for _, r in orders_df.iterrows():
+        rows_html += (
+            f"<tr><td>{html.escape(r['order_id'])}</td><td>{html.escape(r['platform'])}</td>"
+            f"<td>{html.escape(r['sku'])}</td><td>{r['qty']}</td>"
+            f"<td>₹{r['selling_price']:.0f}</td><td>₹{r['net_profit']:.0f}</td>"
+            f"<td>{html.escape(r['status'])}</td></tr>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>OmniPack AI - Net Profit & Sales Report</title>
+<style>
+  body {{ font-family: Arial, sans-serif; padding: 24px; color: #0f172a; }}
+  h1 {{ color: #2563eb; margin-bottom: 4px; }}
+  .cards {{ display: flex; gap: 14px; margin: 18px 0; }}
+  .card {{ border: 2px solid #cbd5e1; border-radius: 12px; padding: 14px 18px; flex: 1; }}
+  table {{ width: 100%; border-collapse: collapse; margin-top: 16px; }}
+  th, td {{ border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; font-size: 13px; }}
+  th {{ background: #eff6ff; color: #1e3a8a; }}
+</style>
+</head>
+<body>
+  <h1>OmniPack AI — Live Profit & Hisab Statement</h1>
+  <p><strong>Store:</strong> {html.escape(store_name)} | <strong>Generated:</strong> {datetime.now().strftime('%d %b %Y, %I:%M %p')}</p>
+  <div class="cards">
+    <div class="card"><div>Gross Sales</div><h2>₹{gross:,.2f}</h2></div>
+    <div class="card"><div>Product Cost</div><h2>₹{cost:,.2f}</h2></div>
+    <div class="card"><div>Fees + GST + Pack</div><h2>₹{fees:,.2f}</h2></div>
+    <div class="card" style="border-color:#059669;background:#ecfdf5;"><div>Net Profit</div><h2 style="color:#059669;">₹{net:,.2f}</h2></div>
+  </div>
+  <table>
+    <tr><th>Order ID</th><th>Platform</th><th>SKU</th><th>Qty</th><th>Sale</th><th>Net Profit</th><th>Status</th></tr>
+    {rows_html}
+  </table>
+</body>
+</html>"""
+
+
 # ==============================================================================
-# OMNIBOT AI INTELLIGENCE ENGINE (LIVE DB + APP KNOWLEDGE + OPTIONAL GEMINI)
+# SERVER-SIDE VOICE COMMAND EXECUTOR (FOR LIVE DB MUTATIONS FROM BABY HUMAN)
 # ==============================================================================
-def ask_omnibot_ai(prompt: str, user: dict, current_phone: str) -> tuple[str, bool]:
-    """
-    Returns (reply_markdown, did_mutate_db).
-    Answers live order, profit, stock, RTO, device, and app feature questions,
-    and executes voice/chat actions like 'Pack <ORDER_ID>' or 'Dispatch <ORDER_ID>'.
-    """
-    q = prompt.strip()
-    q_low = q.lower()
-    mutated = False
+def execute_baby_server_command(cmd_str: str, current_phone: str) -> str:
+    cmd = cmd_str.strip()
+    low = cmd.lower()
 
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
-        orders_df = pd.read_sql_query("SELECT * FROM orders ORDER BY id DESC", conn)
-        inv_df = pd.read_sql_query("SELECT * FROM inventory ORDER BY stock_qty ASC", conn)
-        devices_df = pd.read_sql_query("SELECT * FROM devices", conn)
-        proofs_df = pd.read_sql_query("SELECT * FROM proof_logs", conn)
+        orders_df = pd.read_sql_query("SELECT order_id, status FROM orders", conn)
+        all_oids = orders_df["order_id"].tolist() if not orders_df.empty else []
 
-        if not orders_df.empty:
-            orders_df["net_profit"] = (
-                orders_df["selling_price"]
-                - orders_df["product_cost"]
-                - orders_df["packaging_cost"]
-                - orders_df["platform_fee"]
-                - orders_df["gst_amount"]
-            ).round(2)
-        else:
-            orders_df["net_profit"] = []
+        # Pack all pending orders
+        if ("sab" in low or "all" in low) and "pack" in low:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE orders SET status = 'Packed', packed_by = ? WHERE status = 'New Alert'",
+                (f"Baby Omni Voice ({current_phone})",),
+            )
+            cnt = cur.rowcount
+            conn.commit()
+            return f"Done! Maine {cnt} pending orders ko Packed mark kar diya hai aur sabhi phones par sync ho gaya hai!"
 
-        # 1. Action Commands: PACK <ORDER_ID>
-        if q_low.startswith("pack ") or ("pack" in q_low and any(oid.lower() in q_low for oid in orders_df["order_id"].tolist())):
-            matched_oid = None
-            for oid in orders_df["order_id"].tolist():
-                if oid.lower() in q_low:
-                    matched_oid = oid
-                    break
-            if matched_oid:
-                conn.execute(
-                    "UPDATE orders SET status = 'Packed', packed_by = ? WHERE order_id = ?",
-                    (current_phone, matched_oid),
-                )
-                conn.commit()
-                return (
-                    f"✅ **Action Completed:** Order **`{matched_oid}`** has been marked **PACKED** by **{current_phone}** and synced across all connected team phones!",
-                    True,
-                )
+        # Pack specific order ID
+        if "pack" in low:
+            for oid in all_oids:
+                if oid.lower() in low:
+                    conn.execute(
+                        "UPDATE orders SET status = 'Packed', packed_by = ? WHERE order_id = ?",
+                        (f"Baby Omni Voice ({current_phone})", oid),
+                    )
+                    conn.commit()
+                    return f"Ho gaya! Order {oid} ko Packed mark kar diya hai aur sabhi phones par update bhej diya hai."
 
-        # 2. Action Commands: DISPATCH <ORDER_ID>
-        if "dispatch" in q_low and any(oid.lower() in q_low for oid in orders_df["order_id"].tolist()):
-            matched_oid = None
-            for oid in orders_df["order_id"].tolist():
-                if oid.lower() in q_low:
-                    matched_oid = oid
-                    break
-            if matched_oid:
-                conn.execute(
-                    "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE order_id = ?",
-                    (current_phone, matched_oid),
-                )
-                conn.commit()
-                return (
-                    f"🚚 **Courier Handover Recorded:** Order **`{matched_oid}`** is now **DISPATCHED** across all devices.",
-                    True,
-                )
+        # Dispatch specific order ID
+        if "dispatch" in low:
+            for oid in all_oids:
+                if oid.lower() in low:
+                    conn.execute(
+                        "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE order_id = ?",
+                        (f"Baby Omni Voice ({current_phone})", oid),
+                    )
+                    conn.commit()
+                    return f"Courier handover complete! Order {oid} ab Dispatched ho gaya hai."
 
+    if "simulate" in low or "new order" in low or "naya order" in low:
+        simulate_new_incoming_order()
+        return "Ek naya live order sabhi connected phones par bhej diya gaya hai!"
+
+    return ""
+
+
+# ==============================================================================
+# FLOATING BOTTOM-RIGHT MINI BABY HUMAN COPILOT (SEES LIVE APP + AUTO VOICE)
+# ==============================================================================
+def render_floating_baby_human_copilot(
+    user: dict,
+    orders_df: pd.DataFrame,
+    inv_df: pd.DataFrame,
+    devices: list,
+    proofs_df: pd.DataFrame,
+    current_phone: str,
+    last_action_feedback: str = "",
+):
     total_orders = len(orders_df)
     pending_df = orders_df[orders_df["status"] == "New Alert"] if total_orders else orders_df
     packed_df = orders_df[orders_df["status"] == "Packed"] if total_orders else orders_df
@@ -617,510 +822,765 @@ def ask_omnibot_ai(prompt: str, user: dict, current_phone: str) -> tuple[str, bo
     low_inv = inv_df[inv_df["stock_qty"] <= 5] if not inv_df.empty else inv_df
 
     gross_sales = float(orders_df["selling_price"].sum()) if total_orders else 0.0
+    total_fees = float((orders_df["platform_fee"] + orders_df["gst_amount"] + orders_df["packaging_cost"]).sum()) if total_orders else 0.0
     net_profit = float(orders_df["net_profit"].sum()) if total_orders else 0.0
 
-    # Optional Gemini API enhancement if configured in Secrets
-    gemini_key = None
-    try:
-        gemini_key = st.secrets.get("GEMINI_API_KEY")
-    except Exception:
-        gemini_key = None
-
-    if gemini_key:
-        try:
-            context_blob = (
-                f"Store: {user['store_name']} | Active Terminal: {current_phone}\n"
-                f"Total Orders: {total_orders}, Pending Pack: {len(pending_df)}, Packed: {len(packed_df)}, Dispatched: {len(disp_df)}\n"
-                f"Gross Sales: ₹{gross_sales:,.2f}, Net Profit: ₹{net_profit:,.2f}, High RTO Orders: {rto_df['order_id'].tolist()}\n"
-                f"Low Stock SKUs: {low_inv[['sku','product_name','stock_qty']].to_dict(orient='records') if not low_inv.empty else 'None'}\n"
-                f"Orders List: {orders_df[['order_id','platform','sku','qty','status','rto_risk','net_profit']].to_dict(orient='records')}"
-            )
-            payload = {
-                "contents": [{
-                    "parts": [{
-                        "text": (
-                            "You are OmniBot AI, the professional built-in voice and chat copilot for OmniPack AI "
-                            "(a multi-phone e-commerce order sync, 4x6 thermal slip, and return-fraud protection app for Amazon, Flipkart, Meesho & D2C sellers). "
-                            "Answer concisely, professionally, and accurately using this live workspace data:\n"
-                            f"{context_blob}\n\nUser Question: {q}"
-                        )
-                    }]
-                }]
+    # Prepare Channel-wise Profit Breakdown
+    channel_profits = {}
+    if total_orders:
+        for plat, grp in orders_df.groupby("platform"):
+            channel_profits[plat] = {
+                "orders": int(len(grp)),
+                "sales": round(float(grp["selling_price"].sum()), 0),
+                "profit": round(float(grp["net_profit"].sum()), 0),
             }
-            req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                ans = data["candidates"][0]["content"]["parts"][0]["text"]
-                if ans.strip():
-                    return ans.strip(), mutated
-        except Exception:
-            pass
 
-    # Built-in Smart App-Aware Intelligence Engine (Works 100% Offline/Cloud without API key)
-    if any(k in q_low for k in ["profit", "munafa", "kamai", "earning", "hisab", "sales", "revenue", "summary"]):
-        by_plat = ""
-        if total_orders:
-            grp = orders_df.groupby("platform")["net_profit"].sum()
-            by_plat = "\n".join([f"- **{p}:** ₹{val:,.0f} net profit" for p, val in grp.items()])
-        return (
-            f"📊 **Live Profit & Sales Summary ({user['store_name']}):**\n"
-            f"- **Total Orders:** {total_orders} ({len(pending_df)} Pending, {len(packed_df)} Packed, {len(disp_df)} Dispatched)\n"
-            f"- **Gross Sales Value:** ₹{gross_sales:,.2f}\n"
-            f"- **True Net Profit (After Fees, GST & Packaging):** **₹{net_profit:,.2f}**\n\n"
-            f"**Channel Breakdown:**\n{by_plat or '- No orders yet.'}",
-            mutated,
-        )
+    # Prepare Pre-Encoded 4x6 Slips & Profit Report for Instant Zero-Click Voice Downloads
+    slip_target_df = pending_df if not pending_df.empty else orders_df
+    bulk_slip_html = generate_4x6_slip_html(slip_target_df.to_dict(orient="records"), user["store_name"]) if not slip_target_df.empty else ""
+    bulk_slip_b64 = base64.b64encode(bulk_slip_html.encode("utf-8")).decode("ascii") if bulk_slip_html else ""
 
-    if any(k in q_low for k in ["pending", "pack", "baki", "order", "new alert"]):
-        if pending_df.empty:
-            return "✅ **Great news!** All orders are packed or dispatched. Zero pending packing alerts right now.", mutated
-        lines = [
-            f"- **`{r['order_id']}`** ({r['platform']}) — {r['product_name']} × **{r['qty']}** | Profit: ₹{r['net_profit']:.0f}"
+    individual_slips_b64 = {}
+    if not orders_df.empty:
+        for _, r in orders_df.iterrows():
+            s_html = generate_4x6_slip_html([r.to_dict()], user["store_name"])
+            individual_slips_b64[r["order_id"].upper()] = base64.b64encode(s_html.encode("utf-8")).decode("ascii")
+
+    profit_rep_html = generate_profit_report_html(orders_df, user["store_name"])
+    profit_rep_b64 = base64.b64encode(profit_rep_html.encode("utf-8")).decode("ascii")
+
+    live_context = {
+        "sellerName": user["full_name"],
+        "storeName": user["store_name"],
+        "activePhone": current_phone,
+        "connectedPhones": [d[1] for d in devices],
+        "totalOrders": total_orders,
+        "pendingCount": int(len(pending_df)),
+        "packedCount": int(len(packed_df)),
+        "dispatchedCount": int(len(disp_df)),
+        "grossSales": round(gross_sales, 2),
+        "totalFees": round(total_fees, 2),
+        "netProfit": round(net_profit, 2),
+        "channelProfits": channel_profits,
+        "pendingOrders": [
+            {
+                "order_id": r["order_id"],
+                "platform": r["platform"],
+                "product": r["product_name"],
+                "qty": int(r["qty"]),
+                "profit": round(float(r["net_profit"]), 0),
+                "rto": r["rto_risk"],
+            }
             for _, r in pending_df.iterrows()
-        ]
-        return (
-            f"📦 **Pending Orders Ready for Packing ({len(pending_df)}):**\n"
-            + "\n".join(lines)
-            + "\n\n💡 *Tip: Say or type **`Pack <ORDER_ID>`** to mark any order packed across all phones!*",
-            mutated,
-        )
-
-    if any(k in q_low for k in ["rto", "risk", "cod", "fake", "cancel"]):
-        if rto_df.empty:
-            return "🛡️ **RTO Risk Check:** No High-RTO COD orders are pending right now.", mutated
-        r_lines = [
-            f"- **`{r['order_id']}`** ({r['platform']}) — Customer: **{r['customer_name']}** ({r['city']} - {r['pincode']}) | ₹{r['selling_price']:.0f} COD"
-            for _, r in rto_df.iterrows()
-        ]
-        return (
-            f"⚠️ **High-RTO Risk Alert ({len(rto_df)} COD Order):**\n"
-            + "\n".join(r_lines)
-            + "\n\n📞 **Recommended Action:** Call the customer to verify address & delivery availability before printing the 4×6 label.",
-            mutated,
-        )
-
-    if any(k in q_low for k in ["stock", "inventory", "low", "khatam", "sku"]):
-        if low_inv.empty:
-            return "🟢 **Inventory Health:** All SKUs have healthy stock levels (>5 units) and are synced across Amazon, Flipkart, Meesho & D2C Web.", mutated
-        s_lines = [
-            f"- **`{r['sku']}`** — {r['product_name']}: Only **{r['stock_qty']} units** left!"
+        ],
+        "allOrderIds": orders_df["order_id"].tolist() if total_orders else [],
+        "highRtoOrders": rto_df["order_id"].tolist() if not rto_df.empty else [],
+        "lowStockSkus": [
+            {"sku": r["sku"], "name": r["product_name"], "qty": int(r["stock_qty"])}
             for _, r in low_inv.iterrows()
-        ]
-        return (
-            f"🔴 **Low-Stock Alert ({len(low_inv)} SKU):**\n"
-            + "\n".join(s_lines)
-            + "\n\n🔄 *Auto-Pause Protection is ON: When stock hits `0`, listings automatically pause across all 4 channels.*",
-            mutated,
-        )
+        ],
+        "proofCount": int(len(proofs_df)),
+        "bulkSlipB64": bulk_slip_b64,
+        "individualSlipsB64": individual_slips_b64,
+        "profitReportB64": profit_rep_b64,
+        "lastServerReply": last_action_feedback,
+    }
 
-    if any(k in q_low for k in ["slip", "label", "4x6", "thermal", "print"]):
-        return (
-            "🖨️ **4×6 Thermal Shipping Slip Studio:**\n"
-            "- Every order card in **Live Order Feed** has a **Download 4×6 Slip** button.\n"
-            "- Open **SKU Batch & 4×6 Slips** tab to group orders by SKU and download a **Combined Bulk 4×6 Print Sheet** for all pending orders in one click.",
-            mutated,
-        )
+    context_json = json.dumps(live_context)
 
-    if any(k in q_low for k in ["return", "fraud", "video", "proof", "vault", "camera"]):
-        return (
-            f"🎥 **Return-Fraud Protection Vault ({len(proofs_df)} Proofs Archived):**\n"
-            "- Go to **Return-Fraud Vault**, select the **Order ID / AWB**, and record a live smartphone camera photo or upload a 10-second packing video.\n"
-            "- Every file is locked with a tamper-proof timestamp and phone terminal ID to help you win false return claims on Meesho, Flipkart, and Amazon.",
-            mutated,
-        )
+    # Pin this specific component iframe cleanly to bottom-right of viewport
+    render_html("""
+        <style>
+        div:has(> #baby-omni-anchor) + div[data-testid="stIFrame"] {
+            position: fixed !important;
+            bottom: 14px !important;
+            right: 14px !important;
+            width: 355px !important;
+            max-width: 92vw !important;
+            height: 490px !important;
+            z-index: 999999 !important;
+            background: transparent !important;
+            pointer-events: auto !important;
+        }
+        div:has(> #baby-omni-anchor) + div[data-testid="stIFrame"] iframe {
+            width: 100% !important;
+            height: 100% !important;
+            background: transparent !important;
+            border: none !important;
+        }
+        </style>
+        <div id="baby-omni-anchor" style="display:none;"></div>
+    """)
 
-    if any(k in q_low for k in ["phone", "device", "sync", "team", "multi"]):
-        d_lines = [f"- **{r['device_name']}** ({r['role']}) — `{r['status']}`" for _, r in devices_df.iterrows()]
-        return (
-            f"📲 **Multi-Phone Live Sync ({len(devices_df)} Connected Terminals):**\n"
-            + "\n".join(d_lines)
-            + "\n\nWhenever any team member marks an order **Packed** or **Dispatched**, every connected phone updates automatically.",
-            mutated,
-        )
-
-    return (
-        f"🤖 **Hello {user['full_name']}! I am OmniBot AI — your OmniPack Voice & App Copilot.**\n\n"
-        "You can speak or type questions like:\n"
-        "- *\"What is today's net profit and sales summary?\"*\n"
-        "- *\"Show pending orders to pack\"*\n"
-        "- *\"Which SKUs are low in stock?\"*\n"
-        "- *\"Check High RTO COD orders\"*\n"
-        "- *\"Pack MSH-90481\"* (executes live packing status)\n"
-        "- *\"How do 4×6 slips and Return-Fraud Vault work?\"*",
-        mutated,
-    )
-
-
-# ==============================================================================
-# VOICE RECOGNITION + TEXT-TO-SPEECH INTERACTIVE WIDGET
-# ==============================================================================
-def render_voice_recognition_widget(last_bot_reply: str = ""):
-    safe_reply = json.dumps(last_bot_reply[:350])
-    widget_html = f"""
+    baby_widget_html = f"""
     <!DOCTYPE html>
     <html>
     <head>
     <meta charset="utf-8">
     <style>
       * {{ box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }}
-      body {{
-        margin: 0; padding: 12px;
-        background: linear-gradient(135deg, #0B1220 0%, #060A12 100%);
-        border: 1.5px solid #00E5FF;
-        border-radius: 16px;
-        color: #F8FAFC;
+      html, body {{
+        margin: 0; padding: 0; width: 100%; height: 100%;
+        background: transparent; overflow: hidden;
       }}
-      .row {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }}
-      .mic-btn {{
-        background: linear-gradient(135deg, #00E5FF 0%, #0284C7 100%);
-        color: #04070D;
-        border: none;
-        border-radius: 999px;
-        padding: 10px 18px;
-        font-weight: 900;
-        font-size: 14px;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        box-shadow: 0 0 18px rgba(0, 229, 255, 0.45);
-        transition: transform 0.15s ease;
+      .dock {{
+        width: 100%; height: 100%;
+        display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end;
+        padding: 6px;
       }}
-      .mic-btn.listening {{
-        background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+
+      /* Floating Chat Drawer above Mini Baby Human */
+      .chat-drawer {{
+        width: 100%;
+        background: rgba(255, 255, 255, 0.97);
+        backdrop-filter: blur(14px);
+        border: 2px solid #2563EB;
+        border-radius: 22px;
+        box-shadow: 0 18px 42px rgba(15, 23, 42, 0.24);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        margin-bottom: 8px;
+        transition: all 0.25s ease;
+        max-height: 350px;
+      }}
+      .chat-drawer.minimized {{
+        display: none;
+      }}
+
+      .drawer-head {{
+        background: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%);
         color: #FFFFFF;
-        animation: pulseMic 1.1s infinite;
-      }}
-      @keyframes pulseMic {{
-        0% {{ box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }}
-        70% {{ box-shadow: 0 0 0 14px rgba(16, 185, 129, 0); }}
-        100% {{ box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }}
-      }}
-      .speak-btn {{
-        background: rgba(16, 185, 129, 0.16);
-        color: #6EE7B7;
-        border: 1.5px solid #10B981;
-        border-radius: 999px;
-        padding: 8px 14px;
-        font-weight: 800;
-        font-size: 12px;
-        cursor: pointer;
-      }}
-      select {{
-        background: #0F172A;
-        color: #E0F2FE;
-        border: 1px solid #38BDF8;
-        border-radius: 8px;
-        padding: 7px 10px;
-        font-weight: 700;
-        font-size: 12px;
-      }}
-      .transcript-box {{
-        margin-top: 10px;
-        background: #04070D;
-        border: 1px solid rgba(0, 229, 255, 0.35);
-        border-radius: 10px;
-        padding: 9px 12px;
-        font-size: 13px;
-        font-weight: 700;
-        color: #7DD3FC;
-        min-height: 38px;
+        padding: 10px 14px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
       }}
-      .send-voice-btn {{
+      .drawer-title {{ font-size: 13.5px; font-weight: 900; }}
+      .drawer-sub {{ font-size: 10.5px; color: #DBEAFE; font-weight: 700; }}
+      .head-actions {{ display: flex; gap: 6px; align-items: center; }}
+      .auto-pill {{
+        background: rgba(255,255,255,0.2);
+        color: #FFFFFF;
+        border: 1px solid rgba(255,255,255,0.5);
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 10.5px;
+        font-weight: 800;
+        cursor: pointer;
+      }}
+      .auto-pill.active {{
         background: #10B981;
-        color: #04070D;
+        border-color: #A7F3D0;
+      }}
+      .close-btn {{
+        background: rgba(255,255,255,0.18);
+        color: #FFFFFF;
         border: none;
         border-radius: 8px;
-        padding: 6px 12px;
-        font-weight: 900;
+        width: 24px; height: 24px;
+        font-weight: 900; cursor: pointer;
+      }}
+
+      .msg-feed {{
+        padding: 10px 12px;
+        overflow-y: auto;
+        max-height: 195px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        background: #F8FAFC;
+      }}
+      .b-msg {{
+        background: #FFFFFF;
+        border: 1.5px solid #BFDBFE;
+        border-radius: 14px 14px 14px 4px;
+        padding: 8px 11px;
         font-size: 12px;
+        line-height: 1.45;
+        color: #0F172A;
+        font-weight: 600;
+        box-shadow: 0 2px 6px rgba(15,23,42,0.04);
+      }}
+      .u-msg {{
+        background: #2563EB;
+        color: #FFFFFF;
+        border-radius: 14px 14px 4px 14px;
+        padding: 8px 11px;
+        font-size: 12px;
+        font-weight: 700;
+        align-self: flex-end;
+        max-width: 85%;
+      }}
+
+      .quick-chips {{
+        display: flex;
+        gap: 5px;
+        padding: 6px 10px;
+        overflow-x: auto;
+        background: #EFF6FF;
+        border-top: 1px solid #DBEAFE;
+      }}
+      .chip {{
+        background: #FFFFFF;
+        color: #1D4ED8;
+        border: 1px solid #93C5FD;
+        border-radius: 999px;
+        padding: 4px 9px;
+        font-size: 10.5px;
+        font-weight: 800;
+        white-space: nowrap;
         cursor: pointer;
-        display: none;
+      }}
+      .chip:hover {{ background: #2563EB; color: #FFFFFF; }}
+
+      .input-bar {{
+        display: flex;
+        gap: 6px;
+        padding: 8px 10px;
+        background: #FFFFFF;
+        border-top: 1px solid #E2E8F0;
+      }}
+      .txt-in {{
+        flex: 1;
+        border: 1.5px solid #CBD5E1;
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 700;
+        outline: none;
+      }}
+      .txt-in:focus {{ border-color: #2563EB; }}
+      .mic-mini {{
+        background: #10B981;
+        color: #FFFFFF;
+        border: none;
+        border-radius: 50%;
+        width: 32px; height: 32px;
+        font-size: 14px;
+        cursor: pointer;
+        font-weight: 900;
+      }}
+      .mic-mini.listening {{
+        background: #EF4444;
+        animation: ringPulse 1s infinite;
+      }}
+      .send-mini {{
+        background: #2563EB;
+        color: #FFFFFF;
+        border: none;
+        border-radius: 999px;
+        padding: 0 12px;
+        font-size: 11.5px;
+        font-weight: 800;
+        cursor: pointer;
+      }}
+
+      /* Bottom-Right Mini Baby Human Trigger Button */
+      .baby-launcher {{
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: linear-gradient(135deg, #FFFFFF 0%, #EFF6FF 100%);
+        border: 2px solid #2563EB;
+        border-radius: 999px;
+        padding: 6px 14px 6px 8px;
+        box-shadow: 0 12px 28px rgba(37, 99, 235, 0.28);
+        cursor: pointer;
+        user-select: none;
+      }}
+      .baby-launcher:hover {{ transform: translateY(-2px); }}
+
+      .baby-float {{
+        animation: babyBounce 2.2s ease-in-out infinite;
+        transform-origin: center bottom;
+      }}
+      @keyframes babyBounce {{
+        0%, 100% { transform: translateY(0px) rotate(0deg); }
+        50% { transform: translateY(-5px) rotate(2deg); }
+      }}
+      .baby-hand-wave {{
+        transform-origin: 18px 66px;
+        animation: babyWave 1.5s ease-in-out infinite;
+      }}
+      @keyframes babyWave {{
+        0%, 100% { transform: rotate(0deg); }
+        50% { transform: rotate(26deg); }
+      }}
+      .baby-eye {{
+        transform-origin: center;
+        animation: babyBlink 3.2s infinite;
+      }}
+      @keyframes babyBlink {{
+        0%, 46%, 50%, 100% { transform: scaleY(1); }
+        48% { transform: scaleY(0.1); }
+      }}
+      @keyframes ringPulse {{
+        0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+        70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
       }}
     </style>
     </head>
     <body>
-      <div class="row">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button id="micBtn" class="mic-btn" onclick="toggleVoice()">🎙️ Tap & Speak Question</button>
-          <select id="langSel">
-            <option value="en-IN">English / Hinglish (IN)</option>
-            <option value="hi-IN">Hindi (हिन्दी)</option>
-            <option value="en-US">English (Global)</option>
-          </select>
+      <div class="dock">
+        <!-- Expandable Chat & Auto Voice Console -->
+        <div id="chatDrawer" class="chat-drawer">
+          <div class="drawer-head">
+            <div>
+              <div class="drawer-title">👶 Baby Omni AI • Live Copilot</div>
+              <div id="voiceStateLbl" class="drawer-sub">Watching {total_orders} Orders • ₹{net_profit:,.0f} Net Profit</div>
+            </div>
+            <div class="head-actions">
+              <button id="autoVoiceBtn" class="auto-pill" onclick="toggleAutoVoice()">🎙️ Auto Voice: OFF</button>
+              <button class="close-btn" onclick="toggleDrawer()">−</button>
+            </div>
+          </div>
+
+          <div id="msgFeed" class="msg-feed">
+            <div class="b-msg">
+              👋 Namaste <strong>{html.escape(user['full_name'])}</strong>! Main <strong>Baby Omni</strong> hoon—aapke app par chal rahe saare orders aur profit ko dekh raha hoon.<br>
+              Mic dabakar bolein: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, <em>"Sab order pack karo"</em>, ya app ke baare mein kuch bhi poochein!
+            </div>
+          </div>
+
+          <div class="quick-chips">
+            <button class="chip" onclick="processCommand('Aaj ka net profit nikalo')">💰 Profit Nikalo</button>
+            <button class="chip" onclick="processCommand('4x6 slip download karo')">🖨️ Download Slip</button>
+            <button class="chip" onclick="processCommand('Profit report download karo')">📄 Profit Report</button>
+            <button class="chip" onclick="processCommand('Pending orders batao')">📦 Pending Orders</button>
+            <button class="chip" onclick="processCommand('Ye app kya karta hai?')">ℹ️ App Guide</button>
+          </div>
+
+          <div class="input-bar">
+            <button id="micBtn" class="mic-mini" title="Tap & Speak" onclick="startSingleListen()">🎙️</button>
+            <input id="chatInput" class="txt-in" type="text" placeholder="Bolein ya likhein..." onkeydown="if(event.key==='Enter') sendTyped()">
+            <button class="send-mini" onclick="sendTyped()">Send</button>
+          </div>
         </div>
-        <button class="speak-btn" onclick="speakLastReply()">🔊 Speak Last Answer</button>
-      </div>
-      <div class="transcript-box">
-        <span id="statusTxt">Ready — Tap the microphone and ask anything about your orders, profit, stock, or app features...</span>
-        <button id="sendBtn" class="send-voice-btn" onclick="sendToChat()">Ask OmniBot ➤</button>
+
+        <!-- Cute Animated Mini Baby Human Launcher at Bottom Right -->
+        <div class="baby-launcher" onclick="toggleDrawer()">
+          <svg class="baby-float" width="56" height="58" viewBox="0 0 110 115" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <!-- Cute Baby Hair Curl -->
+            <path d="M55 12 C48 4, 62 2, 58 13 C64 7, 70 12, 60 17" stroke="#1E293B" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+            <!-- Baby Ears -->
+            <circle cx="24" cy="48" r="7" fill="#FDBA74" stroke="#9A3412" stroke-width="1.5"/>
+            <circle cx="86" cy="48" r="7" fill="#FDBA74" stroke="#9A3412" stroke-width="1.5"/>
+            <!-- Baby Head -->
+            <circle cx="55" cy="46" r="30" fill="#FED7AA" stroke="#EA580C" stroke-width="2"/>
+            <!-- Rosy Cheeks -->
+            <ellipse cx="37" cy="53" rx="5.5" ry="3.2" fill="#FDA4AF" opacity="0.85"/>
+            <ellipse cx="73" cy="53" rx="5.5" ry="3.2" fill="#FDA4AF" opacity="0.85"/>
+            <!-- Blinking Expressive Baby Eyes -->
+            <g class="baby-eye">
+              <circle cx="43" cy="43" r="4.8" fill="#0F172A"/>
+              <circle cx="44.5" cy="41.5" r="1.7" fill="#FFFFFF"/>
+            </g>
+            <g class="baby-eye">
+              <circle cx="67" cy="43" r="4.8" fill="#0F172A"/>
+              <circle cx="68.5" cy="41.5" r="1.7" fill="#FFFFFF"/>
+            </g>
+            <!-- Cute Happy Baby Smile -->
+            <path d="M47 56 Q55 64 63 56" stroke="#9A3412" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+            <!-- Baby Onesie Suit (Royal Blue & White) -->
+            <path d="M32 76 C32 68, 78 68, 78 76 L82 102 C82 107, 28 107, 28 102 Z" fill="#2563EB" stroke="#1D4ED8" stroke-width="2"/>
+            <circle cx="55" cy="88" r="9" fill="#FFFFFF"/>
+            <text x="55" y="92" text-anchor="middle" font-size="10" font-weight="900" fill="#2563EB">AI</text>
+            <!-- Waving Baby Left Hand -->
+            <g class="baby-hand-wave">
+              <rect x="12" y="64" width="18" height="11" rx="5.5" fill="#FED7AA" stroke="#EA580C" stroke-width="1.5"/>
+            </g>
+            <!-- Right Baby Hand -->
+            <rect x="80" y="72" width="16" height="11" rx="5.5" fill="#FED7AA" stroke="#EA580C" stroke-width="1.5"/>
+          </svg>
+          <div>
+            <div style="font-size:13px;font-weight:900;color:#0F172A;line-height:1.15;">Baby Omni AI</div>
+            <div style="font-size:10.5px;font-weight:800;color:#059669;">● Voice & Auto-Action</div>
+          </div>
+        </div>
       </div>
 
       <script>
-        let capturedText = "";
+        const APP_DATA = {context_json};
+        let autoVoiceEnabled = false;
         let recognition = null;
-        const lastReply = {safe_reply};
+        let isSpeaking = false;
 
-        function sendToChat() {{
-          if (!capturedText) return;
-          try {{
-            const targetUrl = new URL(window.top.location.href);
-            targetUrl.searchParams.set("voice_q", capturedText);
-            window.top.location.href = targetUrl.toString();
-          }} catch (e) {{
-            navigator.clipboard.writeText(capturedText);
-            document.getElementById("statusTxt").innerText = "Copied: '" + capturedText + "' — Paste below and press Send!";
+        // If server just executed a Pack/Dispatch voice command, speak confirmation on load
+        window.addEventListener("DOMContentLoaded", () => {{
+          if (APP_DATA.lastServerReply) {{
+            appendBotMsg(APP_DATA.lastServerReply);
+            speakText(APP_DATA.lastServerReply);
           }}
+        }});
+
+        function toggleDrawer() {{
+          const d = document.getElementById("chatDrawer");
+          d.classList.toggle("minimized");
         }}
 
-        function toggleVoice() {{
-          const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-          if (!SpeechRec) {{
-            document.getElementById("statusTxt").innerText = "Voice recognition is supported in Chrome / Edge / Android Browser. Type your question below!";
-            return;
-          }}
-          if (recognition) {{
-            recognition.stop();
-            recognition = null;
-            return;
-          }}
-          recognition = new SpeechRec();
-          recognition.lang = document.getElementById("langSel").value;
-          recognition.interimResults = true;
-          recognition.maxAlternatives = 1;
-
-          const btn = document.getElementById("micBtn");
-          const status = document.getElementById("statusTxt");
-          const sendBtn = document.getElementById("sendBtn");
-
-          btn.classList.add("listening");
-          btn.innerText = "🔴 Listening... Speak Now";
-          status.innerText = "Listening to your voice...";
-          sendBtn.style.display = "none";
-
-          recognition.onresult = function(event) {{
-            let interim = "";
-            for (let i = event.resultIndex; i < event.results.length; i++) {{
-              const tr = event.results[i][0].transcript;
-              if (event.results[i].isFinal) {{
-                capturedText = tr.trim();
-              }} else {{
-                interim += tr;
-              }}
-            }}
-            status.innerText = "🗣️ " + (capturedText || interim);
-            if (capturedText) {{
-              sendBtn.style.display = "inline-block";
-            }}
-          }};
-
-          recognition.onerror = function(event) {{
-            btn.classList.remove("listening");
-            btn.innerText = "🎙️ Tap & Speak Question";
-            status.innerText = "Mic notice: " + event.error + " — Allow microphone permission or type below.";
-            recognition = null;
-          }};
-
-          recognition.onend = function() {{
-            btn.classList.remove("listening");
-            btn.innerText = "🎙️ Tap & Speak Question";
-            recognition = null;
-            if (capturedText) {{
-              sendToChat();
-            }}
-          }};
-
-          recognition.start();
+        function appendUserMsg(txt) {{
+          const feed = document.getElementById("msgFeed");
+          const div = document.createElement("div");
+          div.className = "u-msg";
+          div.innerText = txt;
+          feed.appendChild(div);
+          feed.scrollTop = feed.scrollHeight;
         }}
 
-        function speakLastReply() {{
+        function appendBotMsg(htmlTxt) {{
+          const feed = document.getElementById("msgFeed");
+          const div = document.createElement("div");
+          div.className = "b-msg";
+          div.innerHTML = htmlTxt;
+          feed.appendChild(div);
+          feed.scrollTop = feed.scrollHeight;
+        }}
+
+        function triggerBase64Download(b64Data, filename, mimeType) {{
+          if (!b64Data) return false;
+          const byteChars = atob(b64Data);
+          const byteNumbers = new Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) {{
+            byteNumbers[i] = byteChars.charCodeAt(i);
+          }}
+          const byteArray = new Uint8Array(byteNumbers);
+          const blob = new Blob([byteArray], {{ type: mimeType }});
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+          return true;
+        }}
+
+        function speakText(rawText) {{
           if (!("speechSynthesis" in window)) return;
           window.speechSynthesis.cancel();
-          const clean = lastReply.replace(/[*#`_]/g, "");
-          const utter = new SpeechSynthesisUtterance(clean || "OmniBot AI is ready to assist your store.");
+          const clean = rawText.replace(/<[^>]*>/g, " ").replace(/[*#`_]/g, "").replace(/\s+/g, " ").trim();
+          const utter = new SpeechSynthesisUtterance(clean);
           utter.lang = "en-IN";
-          utter.rate = 1.03;
+          utter.pitch = 1.18;
+          utter.rate = 1.04;
+          isSpeaking = true;
+          utter.onend = () => {{
+            isSpeaking = false;
+            if (autoVoiceEnabled) {{
+              setTimeout(() => startSingleListen(), 400);
+            }}
+          }};
           window.speechSynthesis.speak(utter);
+        }}
+
+        function sendServerAction(cmd) {{
+          try {{
+            const url = new URL(window.top.location.href);
+            url.searchParams.set("baby_cmd", cmd);
+            window.top.location.href = url.toString();
+          }} catch (e) {{
+            appendBotMsg("Action ready: " + cmd);
+          }}
+        }}
+
+        function sendTyped() {{
+          const inp = document.getElementById("chatInput");
+          const val = inp.value.trim();
+          if (!val) return;
+          inp.value = "";
+          processCommand(val);
+        }}
+
+        function processCommand(rawCmd) {{
+          const cmd = rawCmd.trim();
+          const low = cmd.toLowerCase();
+          appendUserMsg(cmd);
+
+          // 1. AUTO DOWNLOAD COMMANDS (4x6 Slip, Individual Order Slip, Profit Report)
+          if (low.includes("download") || low.includes("slip") || low.includes("label") || low.includes("report")) {{
+            if (low.includes("profit") || low.includes("hisab") || low.includes("report")) {{
+              triggerBase64Download(APP_DATA.profitReportB64, "OmniPack_Net_Profit_Report.html", "text/html");
+              const msg = `📄 <strong>Profit Report Downloaded!</strong> Aapka complete Net Profit (₹${{APP_DATA.netProfit}}) aur sales report download ho gaya hai.`;
+              appendBotMsg(msg);
+              speakText("Aapka net profit aur sales report download ho gaya hai.");
+              return;
+            }}
+            // Check if a specific Order ID was spoken
+            for (const oid of APP_DATA.allOrderIds) {{
+              if (low.includes(oid.toLowerCase())) {{
+                const b64 = APP_DATA.individualSlipsB64[oid.toUpperCase()];
+                if (triggerBase64Download(b64, `Slip_4x6_${{oid}}.html`, "text/html")) {{
+                  const msg = `🖨️ <strong>4×6 Slip Downloaded!</strong> Order <strong>${{oid}}</strong> ki thermal shipping slip download ho gayi hai.`;
+                  appendBotMsg(msg);
+                  speakText(`Order ${{oid}} ki 4 by 6 shipping slip download ho gayi hai.`);
+                  return;
+                }}
+              }}
+            }}
+            // Otherwise download Bulk 4x6 Slips
+            if (triggerBase64Download(APP_DATA.bulkSlipB64, "OmniPack_Bulk_4x6_Slips.html", "text/html")) {{
+              const msg = `🖨️ <strong>Bulk 4×6 Thermal Slips Downloaded!</strong> Sabhi pending orders ki printing slip download ho gayi hai.`;
+              appendBotMsg(msg);
+              speakText("Sabhi pending orders ki 4 by 6 thermal shipping slip download ho gayi hai.");
+            }} else {{
+              const msg = "Abhi download ke liye koi order available nahi hai.";
+              appendBotMsg(msg);
+              speakText(msg);
+            }}
+            return;
+          }}
+
+          // 2. LIVE ORDER PACK / DISPATCH / SIMULATE MUTATIONS
+          if (low.includes("pack") || low.includes("dispatch") || low.includes("naya order") || low.includes("simulate")) {{
+            const hasOid = APP_DATA.allOrderIds.some(oid => low.includes(oid.toLowerCase()));
+            const isBulkPack = (low.includes("sab") || low.includes("all")) && low.includes("pack");
+            const isSim = low.includes("naya order") || low.includes("simulate");
+            if (hasOid || isBulkPack || isSim) {{
+              appendBotMsg("⚡ <strong>Executing Voice Command...</strong> Sabhi connected phones par status update kar raha hoon...");
+              sendServerAction(cmd);
+              return;
+            }}
+          }}
+
+          // 3. PROFIT NIKALNA & CHANNEL BREAKDOWN
+          if (low.includes("profit") || low.includes("munafa") || low.includes("kamai") || low.includes("hisab") || low.includes("sales")) {{
+            let chLines = "";
+            for (const [plat, info] of Object.entries(APP_DATA.channelProfits)) {{
+              chLines += `<br>• <strong>${{plat}}:</strong> ₹${{info.profit}} profit (${{info.orders}} orders)`;
+            }}
+            const msg = `💰 <strong>Live Profit Calculation (${{APP_DATA.storeName}}):</strong><br>` +
+              `• Gross Sales: <strong>₹${{APP_DATA.grossSales}}</strong><br>` +
+              `• Fees + GST + Pack: <strong>₹${{APP_DATA.totalFees}}</strong><br>` +
+              `• <strong>Asli Net Profit: ₹${{APP_DATA.netProfit}}</strong>` + chLines;
+            appendBotMsg(msg);
+            speakText(`Aapki total gross sales ${{APP_DATA.grossSales}} rupaye hai, aur sabhi fees aur GST katne ke baad asli net profit ${{APP_DATA.netProfit}} rupaye bacha hai.`);
+            return;
+          }}
+
+          // 4. PENDING ORDERS & RTO CHECK
+          if (low.includes("pending") || low.includes("order") || low.includes("baki")) {{
+            if (APP_DATA.pendingCount === 0) {{
+              const msg = "✅ Abhi koi pending order nahi hai, saare orders pack ya dispatch ho chuke hain!";
+              appendBotMsg(msg);
+              speakText(msg);
+            }} else {{
+              const listStr = APP_DATA.pendingOrders.map(o => `• <strong>${{o.order_id}}</strong> (${{o.platform}}) - ${{o.product}} ×${{o.qty}}`).join("<br>");
+              const msg = `📦 <strong>Total ${{APP_DATA.pendingCount}} Pending Orders:</strong><br>${{listStr}}<br><em>"Sab order pack karo"</em> bol kar ek saath pack kar sakte hain!`;
+              appendBotMsg(msg);
+              speakText(`Abhi ${{APP_DATA.pendingCount}} orders packing ke liye pending hain. Aap sab order pack karo bol kar unhe pack kar sakte hain.`);
+            }}
+            return;
+          }}
+
+          if (low.includes("rto") || low.includes("risk") || low.includes("cod")) {{
+            const msg = APP_DATA.highRtoOrders.length
+              ? `⚠️ <strong>High-RTO COD Alert:</strong> Order <strong>${{APP_DATA.highRtoOrders.join(", ")}}</strong> par high return risk hai. Slip print karne se pehle customer ko call confirm karein.`
+              : "🛡️ Abhi koi High-RTO risk order nahi hai.";
+            appendBotMsg(msg);
+            speakText(APP_DATA.highRtoOrders.length ? `Order ${{APP_DATA.highRtoOrders.join(" aur ")}} par high R T O risk hai, customer ko call karke confirm karein.` : "Abhi koi high R T O order nahi hai.");
+            return;
+          }}
+
+          if (low.includes("stock") || low.includes("inventory") || low.includes("low")) {{
+            const msg = APP_DATA.lowStockSkus.length
+              ? "🔴 <strong>Low Stock Alert:</strong> " + APP_DATA.lowStockSkus.map(s => `${{s.name}} (${{s.sku}}): sirf ${{s.qty}} bache hain`).join(", ")
+              : "🟢 Sabhi products ka stock healthy hai!";
+            appendBotMsg(msg);
+            speakText(msg);
+            return;
+          }}
+
+          // 5. FULL APP KNOWLEDGE BASE (ABOUT THE APP & FEATURES)
+          if (low.includes("app") || low.includes("kya hai") || low.includes("kaise") || low.includes("gmail") || low.includes("parser") || low.includes("vault") || low.includes("phone")) {{
+            const msg = `🤖 <strong>OmniPack AI Complete App Guide:</strong><br>` +
+              `1. <strong>Gmail Order Parser:</strong> Amazon, Flipkart, Meesho ke order emails se auto order card banata hai.<br>` +
+              `2. <strong>Multi-Phone Sync:</strong> Owner, Packing aur Dispatch ke ${{APP_DATA.connectedPhones.length}} phones ek saath live sync rehte hain.<br>` +
+              `3. <strong>4×6 Thermal Slips:</strong> Ek click ya voice command se ready shipping slip download hoti hai.<br>` +
+              `4. <strong>Return-Fraud Vault:</strong> Packing photo/video save karke fake return claims se bachata hai.`;
+            appendBotMsg(msg);
+            speakText("OmniPack AI ek multi-phone e-commerce order sync app hai jo Gmail se Amazon, Flipkart aur Meesho ke orders nikalta hai, 4 by 6 shipping slip download karta hai, asli net profit batata hai, aur return fraud se bachata hai.");
+            return;
+          }}
+
+          // Default Helpful Reply
+          const fallback = `👶 Main aapki sun raha hoon! Abhi store mein <strong>${{APP_DATA.totalOrders}} orders</strong> hain aur net profit <strong>₹${{APP_DATA.netProfit}}</strong> hai. Aap bol sakte hain: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, ya <em>"Sab order pack karo"</em>.`;
+          appendBotMsg(fallback);
+          speakText(`Abhi store mein ${{APP_DATA.totalOrders}} orders hain aur net profit ${{APP_DATA.netProfit}} rupaye hai. Aap profit nikalo, slip download karo, ya sab order pack karo bol sakte hain.`);
+        }}
+
+        function toggleAutoVoice() {{
+          autoVoiceEnabled = !autoVoiceEnabled;
+          const btn = document.getElementById("autoVoiceBtn");
+          if (autoVoiceEnabled) {{
+            btn.classList.add("active");
+            btn.innerText = "🎙️ Auto Voice: ON";
+            startSingleListen();
+          }} else {{
+            btn.classList.remove("active");
+            btn.innerText = "🎙️ Auto Voice: OFF";
+            if (recognition) {{ recognition.stop(); recognition = null; }}
+          }}
+        }}
+
+        function startSingleListen() {{
+          const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+          if (!SpeechRec) {{
+            appendBotMsg("Voice recognition ke liye Chrome ya Android browser use karein, ya neeche type karein.");
+            return;
+          }}
+          if (isSpeaking) return;
+          if (recognition) {{
+            try {{ recognition.stop(); }} catch(e) {{}}
+            recognition = null;
+          }}
+
+          recognition = new SpeechRec();
+          recognition.lang = "en-IN";
+          recognition.interimResults = false;
+          recognition.maxAlternatives = 1;
+
+          const micBtn = document.getElementById("micBtn");
+          const stateLbl = document.getElementById("voiceStateLbl");
+          micBtn.classList.add("listening");
+          stateLbl.innerText = "🔴 Listening... Bolein (Profit / Download / Pack)...";
+
+          recognition.onresult = (event) => {{
+            const transcript = event.results[0][0].transcript;
+            micBtn.classList.remove("listening");
+            stateLbl.innerText = `Watching ${{APP_DATA.totalOrders}} Orders • ₹${{APP_DATA.netProfit}} Net Profit`;
+            processCommand(transcript);
+          }};
+
+          recognition.onerror = (e) => {{
+            micBtn.classList.remove("listening");
+            stateLbl.innerText = `Watching ${{APP_DATA.totalOrders}} Orders • ₹${{APP_DATA.netProfit}} Net Profit`;
+            recognition = null;
+            if (autoVoiceEnabled && e.error === "no-speech") {{
+              setTimeout(() => startSingleListen(), 500);
+            }}
+          }};
+
+          recognition.onend = () => {{
+            micBtn.classList.remove("listening");
+            recognition = null;
+            if (autoVoiceEnabled && !isSpeaking) {{
+              setTimeout(() => startSingleListen(), 600);
+            }}
+          }};
+
+          try {{
+            recognition.start();
+          }} catch (err) {{}}
         }}
       </script>
     </body>
     </html>
     """
-    components.html(widget_html, height=122)
+    components.html(baby_widget_html, height=490)
 
 
 # ==============================================================================
-# CYBER SAPPHIRE & ELECTRIC CYAN GLOBAL CSS STYLING (UNIFIED ACROSS ALL VIEWS)
+# CRISP LIGHT EXECUTIVE CSS (ROYAL SAPPHIRE BLUE + MINT EMERALD + PURE WHITE)
 # ==============================================================================
 def inject_custom_css():
     render_html("""
         <style>
-        /* Deep Obsidian + Electric Cyan + Emerald Cyber 3D Background */
         .stApp {
             background:
-                radial-gradient(circle at 12% 10%, rgba(0, 229, 255, 0.20) 0%, transparent 38%),
-                radial-gradient(circle at 88% 16%, rgba(16, 185, 129, 0.16) 0%, transparent 40%),
-                radial-gradient(circle at 50% 92%, rgba(59, 130, 246, 0.18) 0%, transparent 46%),
-                linear-gradient(145deg, #04070D 0%, #080E1A 52%, #0B1324 100%);
-            color: #F8FAFC;
+                radial-gradient(circle at 12% 8%, rgba(37, 99, 235, 0.08) 0%, transparent 40%),
+                radial-gradient(circle at 88% 12%, rgba(16, 185, 129, 0.08) 0%, transparent 40%),
+                linear-gradient(180deg, #F1F5F9 0%, #E2E8F0 100%);
+            color: #0F172A;
             font-weight: 600;
         }
 
         p, span, label, div, li {
+            color: #1E293B;
             font-weight: 600;
         }
         h1, h2, h3, h4, strong, b {
+            color: #0F172A !important;
             font-weight: 800 !important;
-            color: #FFFFFF;
         }
 
-        /* Unified Electric Cyan & Deep Obsidian Buttons */
         .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
-            background: linear-gradient(135deg, #00E5FF 0%, #0284C7 100%) !important;
-            color: #04070D !important;
-            font-weight: 900 !important;
+            background: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%) !important;
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
             font-size: 0.90rem !important;
-            border: 1px solid #7DD3FC !important;
+            border: none !important;
             border-radius: 12px !important;
-            padding: 0.52rem 0.95rem !important;
-            box-shadow: 0 6px 18px rgba(0, 229, 255, 0.28) !important;
+            padding: 0.54rem 1rem !important;
+            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25) !important;
             transition: all 0.2s ease !important;
         }
+        .stButton > button p, .stDownloadButton > button p, .stFormSubmitButton > button p {
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+        }
         .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {
-            background: linear-gradient(135deg, #67E8F9 0%, #00E5FF 100%) !important;
+            background: linear-gradient(135deg, #1D4ED8 0%, #4338CA 100%) !important;
             transform: translateY(-2px);
-            box-shadow: 0 10px 24px rgba(0, 229, 255, 0.48) !important;
+            box-shadow: 0 8px 18px rgba(37, 99, 235, 0.35) !important;
         }
 
-        /* Sidebar Matching Obsidian & Electric Cyan Border */
         section[data-testid="stSidebar"] {
-            background: linear-gradient(180deg, #050912 0%, #0A1120 100%);
-            border-right: 2px solid rgba(0, 229, 255, 0.42);
-            box-shadow: 8px 0 30px rgba(0, 0, 0, 0.75);
+            background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
+            border-right: 1.5px solid #CBD5E1;
+            box-shadow: 4px 0 20px rgba(15, 23, 42, 0.06);
         }
 
-        /* Always-Moving Mini Robot Keyframes */
-        .omnibot-stage {
-            background: linear-gradient(145deg, #0B1324 0%, #050912 100%);
-            border: 1.5px solid #00E5FF;
-            border-radius: 16px;
-            padding: 12px 10px;
-            text-align: center;
-            margin-bottom: 12px;
-            box-shadow: 0 10px 26px rgba(0, 229, 255, 0.18), inset 0 1px 0 rgba(255,255,255,0.1);
-        }
-        .omnibot-float {
-            display: inline-block;
-            animation: botFloat 2.4s ease-in-out infinite;
-        }
-        @keyframes botFloat {
-            0%, 100% { transform: translateY(0px) rotate(0deg); }
-            50% { transform: translateY(-8px) rotate(1.5deg); }
-        }
-        .bot-arm-left {
-            transform-origin: 21px 66px;
-            animation: botWaveLeft 1.8s ease-in-out infinite;
-        }
-        @keyframes botWaveLeft {
-            0%, 100% { transform: rotate(0deg); }
-            50% { transform: rotate(22deg); }
-        }
-        .bot-arm-right {
-            transform-origin: 99px 66px;
-            animation: botWaveRight 1.8s ease-in-out infinite;
-        }
-        @keyframes botWaveRight {
-            0%, 100% { transform: rotate(0deg); }
-            50% { transform: rotate(-16deg); }
-        }
-        .bot-eye {
-            transform-origin: center;
-            animation: botBlink 3.4s infinite;
-        }
-        @keyframes botBlink {
-            0%, 46%, 50%, 100% { transform: scaleY(1); }
-            48% { transform: scaleY(0.12); }
-        }
-        .bot-antenna {
-            animation: antennaGlow 1.3s ease-in-out infinite;
-        }
-        @keyframes antennaGlow {
-            0%, 100% { opacity: 1; r: 5.5; }
-            50% { opacity: 0.45; r: 7.2; }
-        }
-        .omnibot-shadow {
-            width: 54px;
-            height: 8px;
-            margin: 0 auto;
-            border-radius: 50%;
-            background: rgba(0, 229, 255, 0.35);
-            animation: shadowPulse 2.4s ease-in-out infinite;
-        }
-        @keyframes shadowPulse {
-            0%, 100% { transform: scaleX(1); opacity: 0.45; }
-            50% { transform: scaleX(0.72); opacity: 0.2; }
-        }
-
-        /* Tabs Bar Cyan Highlight */
         button[data-baseweb="tab"] {
             font-weight: 800 !important;
             font-size: 0.90rem !important;
-            color: #CBD5E1 !important;
+            color: #334155 !important;
         }
         button[data-baseweb="tab"][aria-selected="true"] {
-            color: #00E5FF !important;
-            border-bottom-color: #00E5FF !important;
+            color: #2563EB !important;
+            border-bottom-color: #2563EB !important;
         }
 
-        /* Top 3D Hero Header */
         .hero-header {
-            background: linear-gradient(135deg, #0D1628 0%, #060A12 100%);
-            border: 2px solid #00E5FF;
+            background: #FFFFFF;
+            border: 1.5px solid #DBEAFE;
             border-radius: 22px;
-            padding: 20px 26px;
-            margin-bottom: 18px;
-            box-shadow:
-                0 16px 38px rgba(0, 0, 0, 0.72),
-                0 0 26px rgba(0, 229, 255, 0.20),
-                inset 0 1px 0 rgba(255, 255, 255, 0.14);
+            padding: 18px 24px;
+            margin-bottom: 16px;
+            box-shadow: 0 10px 26px rgba(15, 23, 42, 0.06);
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
-            gap: 16px;
+            gap: 14px;
         }
 
         .brand-wrap {
             display: flex;
             align-items: center;
-            gap: 18px;
+            gap: 16px;
         }
 
         .brand-title {
-            font-size: 2.15rem;
+            font-size: 2.05rem;
             font-weight: 900;
-            background: linear-gradient(90deg, #00E5FF 0%, #67E8F9 48%, #10B981 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
+            color: #0F172A;
             margin: 0;
             line-height: 1.1;
             letter-spacing: -0.5px;
         }
+        .brand-title span {
+            color: #2563EB;
+            font-weight: 900;
+        }
 
         .brand-sub {
-            color: #BAE6FD;
-            font-size: 0.94rem;
+            color: #475569;
+            font-size: 0.90rem;
             font-weight: 700;
-            margin-top: 4px;
+            margin-top: 3px;
         }
 
         .pill-row {
@@ -1131,106 +1591,121 @@ def inject_custom_css():
         }
 
         .status-pill {
-            background: rgba(16, 185, 129, 0.18);
-            border: 1.5px solid #10B981;
-            color: #6EE7B7;
+            background: #ECFDF5;
+            border: 1.5px solid #6EE7B7;
+            color: #047857;
             padding: 6px 13px;
-            border-radius: 999px;
-            font-size: 0.84rem;
-            font-weight: 800;
-        }
-
-        .channel-pill {
-            background: rgba(0, 229, 255, 0.14);
-            border: 1.5px solid #00E5FF;
-            color: #E0F2FE;
-            padding: 5px 12px;
             border-radius: 999px;
             font-size: 0.82rem;
             font-weight: 800;
         }
 
-        /* 3D KPI Cards */
+        .channel-pill {
+            background: #EFF6FF;
+            border: 1.5px solid #BFDBFE;
+            color: #1D4ED8;
+            padding: 5px 12px;
+            border-radius: 999px;
+            font-size: 0.80rem;
+            font-weight: 800;
+        }
+
         .kpi-card {
-            background: linear-gradient(145deg, #0E172A 0%, #070C16 100%);
-            border: 1.5px solid rgba(0, 229, 255, 0.42);
+            background: #FFFFFF;
+            border: 1.5px solid #E2E8F0;
             border-radius: 18px;
-            padding: 16px 18px;
+            padding: 16px 16px;
             margin-bottom: 10px;
-            box-shadow: 0 12px 26px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255,255,255,0.08);
+            box-shadow: 0 8px 20px rgba(15, 23, 42, 0.05);
             transition: transform 0.2s ease, border-color 0.2s ease;
         }
         .kpi-card:hover {
-            transform: translateY(-3px);
-            border-color: #00E5FF;
+            transform: translateY(-2px);
+            border-color: #2563EB;
         }
-        .kpi-label { font-size: 0.80rem; color: #7DD3FC; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; }
-        .kpi-val { font-size: 1.80rem; font-weight: 900; color: #FFFFFF; margin: 4px 0; }
-        .kpi-delta { font-size: 0.82rem; color: #34D399; font-weight: 700; }
+        .kpi-icon-badge {
+            width: 38px;
+            height: 38px;
+            border-radius: 11px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.15rem;
+            margin-bottom: 8px;
+        }
+        .kpi-val { font-size: 1.75rem; font-weight: 900; color: #0F172A; line-height: 1.15; }
+        .kpi-label { font-size: 0.84rem; color: #334155; font-weight: 800; margin-top: 4px; }
+        .kpi-delta { font-size: 0.78rem; color: #059669; font-weight: 700; margin-top: 4px; line-height: 1.3; }
 
-        /* 3D Order & Content Cards */
         .order-card {
-            background: linear-gradient(145deg, #0E172A 0%, #070C16 100%);
-            border: 1.5px solid rgba(0, 229, 255, 0.45);
-            border-radius: 18px;
-            padding: 18px;
-            margin-bottom: 12px;
-            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255,255,255,0.08);
+            background: #FFFFFF;
+            border: 1.5px solid #E2E8F0;
+            border-radius: 20px;
+            padding: 16px 18px;
+            margin-bottom: 10px;
+            box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
         }
 
-        /* Professional Chat Bubbles */
-        .chat-box-user {
-            background: linear-gradient(135deg, rgba(0, 229, 255, 0.18), rgba(2, 132, 199, 0.24));
-            border: 1.5px solid #00E5FF;
-            border-radius: 16px 16px 4px 16px;
-            padding: 12px 16px;
-            margin-bottom: 10px;
-            color: #FFFFFF;
-            box-shadow: 0 6px 18px rgba(0, 229, 255, 0.14);
+        .sale-box-green {
+            background: #ECFDF5;
+            border: 1.5px solid #A7F3D0;
+            border-radius: 14px;
+            padding: 10px 14px;
+            text-align: center;
+            min-width: 132px;
         }
-        .chat-box-bot {
-            background: linear-gradient(135deg, #0E172A 0%, #070C16 100%);
-            border: 1.5px solid #10B981;
-            border-radius: 16px 16px 16px 4px;
-            padding: 14px 16px;
-            margin-bottom: 12px;
-            color: #F8FAFC;
-            box-shadow: 0 8px 22px rgba(16, 185, 129, 0.15);
-        }
-        .chat-meta {
-            font-size: 0.74rem;
-            font-weight: 800;
-            margin-bottom: 4px;
-            letter-spacing: 0.3px;
+        .sale-box-blue {
+            background: #EFF6FF;
+            border: 1.5px solid #BFDBFE;
+            border-radius: 14px;
+            padding: 10px 14px;
+            text-align: center;
+            min-width: 132px;
         }
 
         .badge {
             display: inline-block;
             padding: 4px 11px;
             border-radius: 999px;
-            font-size: 0.78rem;
+            font-size: 0.77rem;
             font-weight: 800;
             margin-right: 6px;
             margin-bottom: 4px;
         }
-        .b-amazon { background: rgba(0, 229, 255, 0.20); color: #7DD3FC; border: 1.5px solid #00E5FF; }
-        .b-flipkart { background: rgba(59, 130, 246, 0.24); color: #93C5FD; border: 1.5px solid #3B82F6; }
-        .b-meesho { background: rgba(168, 85, 247, 0.24); color: #D8B4FE; border: 1.5px solid #A855F7; }
-        .b-web { background: rgba(16, 185, 129, 0.24); color: #6EE7B7; border: 1.5px solid #10B981; }
-        .b-rto-high { background: rgba(239, 68, 68, 0.28); color: #FCA5A5; border: 1.5px solid #EF4444; }
-        .b-status { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; border: 1.5px solid #94A3B8; }
+        .b-amazon { background: #FEF3C7; color: #92400E; border: 1px solid #FCD34D; }
+        .b-flipkart { background: #DBEAFE; color: #1E40AF; border: 1px solid #93C5FD; }
+        .b-meesho { background: #FCE7F3; color: #9D174D; border: 1px solid #F9A8D4; }
+        .b-web { background: #E0E7FF; color: #3730A3; border: 1px solid #A5B4FC; }
+        .b-rto-high { background: #FEF3C7; color: #B45309; border: 1px solid #F59E0B; }
+        .b-status { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; }
 
-        /* Custom Footer */
+        .promo-banner {
+            margin-top: 26px;
+            background: linear-gradient(135deg, #2563EB 0%, #4F46E5 65%, #0EA5E9 100%);
+            border-radius: 20px;
+            padding: 18px 24px;
+            color: #FFFFFF;
+            box-shadow: 0 12px 26px rgba(37, 99, 235, 0.25);
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .promo-banner div, .promo-banner strong, .promo-banner span {
+            color: #FFFFFF !important;
+        }
+
         .custom-footer {
-            margin-top: 36px;
-            background: linear-gradient(135deg, #060A12 0%, #0E172A 100%);
-            border: 1.5px solid rgba(0, 229, 255, 0.42);
+            margin-top: 14px;
+            margin-bottom: 70px;
+            background: #FFFFFF;
+            border: 1.5px solid #CBD5E1;
             border-radius: 18px;
-            padding: 20px 24px;
-            color: #CBD5E1;
-            font-size: 0.86rem;
+            padding: 18px 22px;
+            color: #334155;
+            font-size: 0.85rem;
             font-weight: 700;
-            box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.6);
         }
         .footer-grid {
             display: flex;
@@ -1240,12 +1715,12 @@ def inject_custom_css():
             gap: 12px;
         }
         .footer-badges span {
-            background: rgba(0, 229, 255, 0.12);
-            border: 1px solid rgba(0, 229, 255, 0.45);
+            background: #EFF6FF;
+            border: 1px solid #BFDBFE;
             padding: 5px 11px;
             border-radius: 8px;
             margin-left: 6px;
-            color: #7DD3FC;
+            color: #1D4ED8;
             font-size: 0.78rem;
             font-weight: 800;
         }
@@ -1257,14 +1732,14 @@ def inject_custom_css():
 # HEADER & FOOTER RENDERERS
 # ==============================================================================
 def render_header(active_devices: int = 3):
-    logo_svg = get_3d_logo_svg(84)
+    logo_svg = get_3d_logo_svg(74)
     render_html(f"""
         <div class="hero-header">
             <div class="brand-wrap">
                 <div>{logo_svg}</div>
                 <div>
-                    <div class="brand-title">OmniPack AI</div>
-                    <div class="brand-sub">Multi-Channel Order Sync • Voice AI Copilot • 4×6 Slip & Seller Protection OS</div>
+                    <div class="brand-title">OmniPack <span>AI</span></div>
+                    <div class="brand-sub">Multi-Channel Order Sync • Gmail Order Parser • Baby Omni Voice Copilot</div>
                 </div>
             </div>
             <div class="pill-row">
@@ -1280,16 +1755,28 @@ def render_header(active_devices: int = 3):
 
 def render_footer():
     render_html("""
+        <div class="promo-banner">
+            <div style="display:flex;align-items:center;gap:14px;">
+                <div style="font-size:2rem;">📈</div>
+                <div>
+                    <div style="font-size:1.18rem;font-weight:900;">Grow Your Business with OmniPack AI</div>
+                    <div style="font-size:0.86rem;opacity:0.95;">Smart • Fast • Reliable — Gmail Auto-Parser + Baby Omni Voice Control</div>
+                </div>
+            </div>
+            <div style="background:#FFFFFF;color:#2563EB !important;padding:8px 16px;border-radius:999px;font-weight:900;font-size:0.85rem;">
+                Active Seller Suite 2026 ✓
+            </div>
+        </div>
         <div class="custom-footer">
             <div class="footer-grid">
                 <div>
-                    <strong style="color:#00E5FF;font-size:1rem;">OmniPack AI</strong> — Intelligent Multi-Phone E-Commerce Operations & Voice Copilot Suite<br>
-                    <span>© 2026 OmniPack Technologies. All Rights Reserved. Built for High-Speed Online Sellers.</span>
+                    <strong style="color:#2563EB !important;font-size:0.98rem;">OmniPack AI</strong> — Intelligent Multi-Phone E-Commerce Operations & Gmail Parser Suite<br>
+                    <span>© 2026 OmniPack Technologies. All Rights Reserved.</span>
                 </div>
                 <div class="footer-badges">
-                    <span>🤖 Voice AI Copilot</span>
+                    <span>👶 Baby Omni Voice AI</span>
+                    <span>📧 Gmail Order Parser</span>
                     <span>🔒 PBKDF2-SHA256 Encrypted</span>
-                    <span>⚡ Multi-Device Live Sync</span>
                 </div>
             </div>
         </div>
@@ -1360,19 +1847,20 @@ def render_auth_screen():
 
     with col_left:
         render_html("""
-            <div class="order-card">
-                <h2 style="margin-top:0;color:#00E5FF;font-size:1.55rem;">One Unified Alert Across Every Phone in Your Team</h2>
-                <p style="color:#E2E8F0;line-height:1.65;font-size:0.98rem;">
-                    Stop switching between Amazon, Flipkart, Meesho, and website dashboards. OmniPack AI pushes
-                    an instant card to all connected smartphones with the <strong style="color:#7DD3FC;">HD Product Image</strong>,
-                    <strong style="color:#7DD3FC;">Ready 4×6 Shipping Slip</strong>, <strong style="color:#6EE7B7;">Voice AI Copilot</strong>, and
-                    <strong style="color:#7DD3FC;">Return-Fraud Proof Vault</strong>.
+            <div class="order-card" style="padding:22px;">
+                <h2 style="margin-top:0;color:#2563EB !important;font-size:1.50rem;">One Unified Alert Across Every Phone in Your Team</h2>
+                <p style="color:#334155;line-height:1.65;font-size:0.96rem;">
+                    No complicated marketplace API approvals needed. OmniPack AI reads your incoming
+                    <strong style="color:#0F172A;">Amazon, Flipkart, Meesho, and Website order emails</strong> via Gmail Parser and pushes
+                    an instant card with <strong style="color:#2563EB;">Product Photo</strong>,
+                    <strong style="color:#2563EB;">Ready 4×6 Shipping Slip</strong>, <strong style="color:#059669;">Net Profit</strong>, and
+                    <strong style="color:#2563EB;">Baby Omni Voice AI</strong> across every connected phone.
                 </p>
-                <ul style="color:#FFFFFF;line-height:2;font-size:0.95rem;">
-                    <li><strong style="color:#00E5FF;">Voice-Controlled OmniBot AI:</strong> Speak hands-free while packing to check profit, stock, or mark orders packed.</li>
-                    <li><strong style="color:#00E5FF;">Zero Wrong-Item Dispatches:</strong> Visual SKU photo + size/color match on every alert.</li>
-                    <li><strong style="color:#00E5FF;">Multi-Phone Team Sync:</strong> When one phone marks an order <em>Packed</em>, every phone updates instantly.</li>
-                    <li><strong style="color:#00E5FF;">Return Fraud Shield:</strong> Capture barcode-linked packing photos & videos before courier handover.</li>
+                <ul style="color:#1E293B;line-height:2;font-size:0.94rem;">
+                    <li><strong style="color:#2563EB;">Gmail Auto-Order Parser:</strong> Automatically converts order emails into live packing cards.</li>
+                    <li><strong style="color:#2563EB;">Baby Omni Voice Copilot:</strong> Speak hands-free to calculate profit, download slips, or pack orders.</li>
+                    <li><strong style="color:#2563EB;">Multi-Phone Team Sync:</strong> When one phone marks an order <em>Packed</em>, every phone updates instantly.</li>
+                    <li><strong style="color:#2563EB;">Return-Fraud Proof Vault:</strong> Save barcode-linked packing photos & videos before courier handover.</li>
                 </ul>
             </div>
         """)
@@ -1388,9 +1876,9 @@ def render_auth_screen():
         with auth_tab1:
             render_html("""
                 <div class="order-card" style="padding:14px 16px;margin-bottom:10px;">
-                    <div style="font-size:1.05rem;font-weight:900;color:#00E5FF;">Continue with Gmail Account</div>
-                    <div style="font-size:0.84rem;color:#CBD5E1;margin-top:3px;">
-                        Sign in with your Gmail ID. Your session stays locked in even if you refresh the browser page.
+                    <div style="font-size:1.05rem;font-weight:900;color:#2563EB;">Continue with Gmail Account</div>
+                    <div style="font-size:0.84rem;color:#475569;margin-top:3px;">
+                        Sign in with your Gmail ID. Your session stays locked in even if you refresh the page.
                     </div>
                 </div>
             """)
@@ -1480,7 +1968,7 @@ def render_auth_screen():
                 **Security & Data Privacy Overview**
                 - **Persistent Refresh-Safe Login:** Cryptographic session tokens keep you signed in across page reloads until manual sign-out.
                 - **Encrypted Passwords:** Salted PBKDF2-HMAC-SHA256 hashing (120,000 iterations).
-                - **Zero Third-Party Sharing:** Seller costs, customer PII, and API keys stay isolated inside your workspace.
+                - **Gmail App Password Isolation:** Gmail credentials are never shared with third-party advertisers.
                 """
             )
 
@@ -1536,17 +2024,6 @@ def simulate_new_incoming_order():
             "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), last_synced = ? WHERE sku = ?",
             (qty, datetime.now().strftime("%Y-%m-%d %H:%M"), sku),
         )
-        cur.execute(
-            """
-            UPDATE inventory
-            SET amazon_active = CASE WHEN stock_qty = 0 THEN 0 ELSE amazon_active END,
-                flipkart_active = CASE WHEN stock_qty = 0 THEN 0 ELSE flipkart_active END,
-                meesho_active = CASE WHEN stock_qty = 0 THEN 0 ELSE meesho_active END,
-                web_active = CASE WHEN stock_qty = 0 THEN 0 ELSE web_active END
-            WHERE sku = ?
-            """,
-            (sku,),
-        )
         conn.commit()
 
 
@@ -1556,19 +2033,6 @@ def simulate_new_incoming_order():
 def render_workspace():
     user = st.session_state["user"]
 
-    # Initialize Chat History
-    if "chat_history" not in st.session_state:
-        st.session_state["chat_history"] = [
-            {
-                "role": "assistant",
-                "text": (
-                    f"👋 **Welcome back, {user['full_name']}!** I am **OmniBot AI**, your voice-enabled store copilot.\n\n"
-                    "Tap the **Microphone** to speak or ask me anything about your **Live Orders, Net Profit, High-RTO Risks, Stock Levels, 4×6 Slips, or Return-Fraud Vault**."
-                ),
-                "time": datetime.now().strftime("%H:%M"),
-            }
-        ]
-
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         cur = conn.cursor()
         cur.execute("SELECT id, device_name, role, phone_model, status, last_ping FROM devices")
@@ -1577,67 +2041,38 @@ def render_workspace():
     active_device_names = [d[1] for d in devices] if devices else ["Phone #1 • Owner Master"]
     default_phone = st.session_state.get("selected_phone", active_device_names[0])
 
-    # Handle Incoming Voice Query from URL param (?voice_q=...)
+    # Handle Server-Side Voice Actions triggered by Bottom-Right Baby Human Copilot
+    last_action_feedback = ""
     try:
-        incoming_voice = st.query_params.get("voice_q")
+        baby_cmd = st.query_params.get("baby_cmd")
     except Exception:
-        incoming_voice = None
+        baby_cmd = None
 
-    if incoming_voice:
-        clean_vq = str(incoming_voice).strip()
+    if baby_cmd:
+        clean_cmd = str(baby_cmd).strip()
         try:
-            del st.query_params["voice_q"]
+            del st.query_params["baby_cmd"]
         except Exception:
             pass
-        if clean_vq:
-            st.session_state["chat_history"].append({
-                "role": "user",
-                "text": f"🎙️ {clean_vq}",
-                "time": datetime.now().strftime("%H:%M"),
-            })
-            bot_ans, _ = ask_omnibot_ai(clean_vq, user, default_phone)
-            st.session_state["chat_history"].append({
-                "role": "assistant",
-                "text": bot_ans,
-                "time": datetime.now().strftime("%H:%M"),
-            })
+        if clean_cmd:
+            last_action_feedback = execute_baby_server_command(clean_cmd, default_phone)
 
     # --------------------------------------------------------------------------
-    # SIDEBAR WITH ALWAYS-MOVING MINI-ROBOT + QUICK AI CHAT + MULTI-PHONE SYNC
+    # SIDEBAR: BRAND + MULTI-PHONE SYNC + GMAIL PARSER INFO
     # --------------------------------------------------------------------------
     with st.sidebar:
         render_html(f"""
-            <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;padding:10px;background:#0B1324;border:1.5px solid #00E5FF;border-radius:14px;">
-                {get_3d_logo_svg(54)}
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;padding:10px;background:#EFF6FF;border:1.5px solid #93C5FD;border-radius:14px;">
+                {get_3d_logo_svg(50)}
                 <div>
-                    <div style="font-weight:900;font-size:1.22rem;color:#00E5FF;">OmniPack AI</div>
-                    <div style="font-size:0.80rem;font-weight:800;color:#FFFFFF;">{html.escape(user['store_name'])}</div>
+                    <div style="font-weight:900;font-size:1.18rem;color:#0F172A;">OmniPack <span style="color:#2563EB;">AI</span></div>
+                    <div style="font-size:0.80rem;font-weight:800;color:#475569;">{html.escape(user['store_name'])}</div>
                 </div>
             </div>
         """)
 
-        # Always-Moving Mini Robot Mascot
-        render_html(get_animated_mini_robot_html())
-
-        # Quick Sidebar Mini-Chat with OmniBot
-        with st.expander("💬 Quick Ask OmniBot AI", expanded=True):
-            side_q = st.text_input("Ask OmniBot...", placeholder="e.g., Today's profit?", key="side_bot_q", label_visibility="collapsed")
-            if st.button("Ask Robot ➤", key="side_bot_btn", use_container_width=True):
-                if side_q.strip():
-                    st.session_state["chat_history"].append({
-                        "role": "user",
-                        "text": side_q.strip(),
-                        "time": datetime.now().strftime("%H:%M"),
-                    })
-                    ans, _ = ask_omnibot_ai(side_q.strip(), user, default_phone)
-                    st.session_state["chat_history"].append({
-                        "role": "assistant",
-                        "text": ans,
-                        "time": datetime.now().strftime("%H:%M"),
-                    })
-                    st.rerun()
-            last_msg = st.session_state["chat_history"][-1]["text"]
-            st.info(last_msg[:260] + ("..." if len(last_msg) > 260 else ""))
+        st.markdown(f"**👤 {user['full_name']}**")
+        st.caption(f"📧 {user['email']}")
 
         if st.button("⚡ Simulate Incoming Live Order", use_container_width=True):
             simulate_new_incoming_order()
@@ -1656,18 +2091,19 @@ def render_workspace():
         st.markdown("**Connected Team Phones**")
         for d in devices:
             render_html(f"""
-                <div style="background:#0B1324;border:1.5px solid rgba(0,229,255,0.42);border-radius:12px;padding:8px 10px;margin-bottom:6px;font-size:0.78rem;">
-                    <strong style="color:#34D399;">● {html.escape(d[1])}</strong><br>
-                    <span style="color:#E2E8F0;font-weight:700;">{html.escape(d[2])} • {html.escape(d[3])}</span>
+                <div style="background:#F8FAFC;border:1.5px solid #CBD5E1;border-radius:12px;padding:8px 10px;margin-bottom:6px;font-size:0.78rem;">
+                    <strong style="color:#059669 !important;">● {html.escape(d[1])}</strong><br>
+                    <span style="color:#334155;font-weight:700;">{html.escape(d[2])} • {html.escape(d[3])}</span>
                 </div>
             """)
 
         st.markdown("---")
-        st.markdown("**Marketplace API Bridges**")
-        st.checkbox("Amazon SP-API (Connected)", value=True, key="chk_amz")
-        st.checkbox("Flipkart Seller API (Connected)", value=True, key="chk_flk")
-        st.checkbox("Meesho Supplier Webhook (Connected)", value=True, key="chk_msh")
-        st.checkbox("D2C Website Webhook (Connected)", value=True, key="chk_web")
+        render_html("""
+            <div style="background:#EFF6FF;border:1.5px solid #93C5FD;border-radius:12px;padding:10px;font-size:0.79rem;">
+                <strong style="color:#1D4ED8 !important;">👶 Baby Omni Voice Copilot</strong><br>
+                <span style="color:#334155;">Bottom-right mini baby human watches live orders & executes voice commands automatically!</span>
+            </div>
+        """)
 
         st.markdown("---")
         if st.button("🚪 Sign Out", use_container_width=True):
@@ -1702,45 +2138,48 @@ def render_workspace():
     with k1:
         render_html(f"""
             <div class="kpi-card">
-                <div class="kpi-label">Unified Orders Today</div>
+                <div class="kpi-icon-badge" style="background:#DBEAFE;color:#2563EB;">🛒</div>
                 <div class="kpi-val">{total_orders}</div>
-                <div class="kpi-delta">Synced across {len(devices)} phones</div>
+                <div class="kpi-label">Unified Orders</div>
+                <div class="kpi-delta">↑ Synced across {len(devices)} phones</div>
             </div>
         """)
     with k2:
         render_html(f"""
             <div class="kpi-card">
-                <div class="kpi-label">Pending Packing Alerts</div>
-                <div class="kpi-val" style="color:#00E5FF;">{pending_pack}</div>
-                <div class="kpi-delta">{packed_ready} Packed & Ready for Pickup</div>
+                <div class="kpi-icon-badge" style="background:#FEF3C7;color:#D97706;">🔔</div>
+                <div class="kpi-val" style="color:#2563EB;">{pending_pack}</div>
+                <div class="kpi-label">Pending Alerts</div>
+                <div class="kpi-delta" style="color:#1D4ED8;">📦 {packed_ready} Packed & Ready</div>
             </div>
         """)
     with k3:
         render_html(f"""
             <div class="kpi-card">
-                <div class="kpi-label">Estimated Net Profit</div>
-                <div class="kpi-val" style="color:#10B981;">₹{total_profit:,.0f}</div>
-                <div class="kpi-delta">After Fees, GST & Packaging</div>
+                <div class="kpi-icon-badge" style="background:#D1FAE5;color:#059669;">📈</div>
+                <div class="kpi-val" style="color:#059669;">₹{total_profit:,.0f}</div>
+                <div class="kpi-label">Estimated Profit</div>
+                <div class="kpi-delta">After Fees, GST & Packing</div>
             </div>
         """)
     with k4:
         render_html(f"""
             <div class="kpi-card">
-                <div class="kpi-label">Low-Stock SKU Alerts</div>
-                <div class="kpi-val" style="color:#F87171;">{low_stock_cnt}</div>
-                <div class="kpi-delta">Auto-Pause at 0 Stock Active</div>
+                <div class="kpi-icon-badge" style="background:#EDE9FE;color:#6D28D9;">⏸️</div>
+                <div class="kpi-val" style="color:#4F46E5;">{low_stock_cnt}</div>
+                <div class="kpi-label">Low-Stock SKU</div>
+                <div class="kpi-delta" style="color:#6D28D9;">Auto-Pause at 0 Stock</div>
             </div>
         """)
 
     st.write("")
 
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "📲 Live Order Feed",
-        "🤖 Voice AI Copilot",
+        "📧 Gmail Order Parser",
         "🏷️ SKU Batch & 4×6 Slips",
         "🎥 Return-Fraud Vault",
         "🔄 Inventory & Profit",
-        "📊 Daily Hisab",
         "🛡️ About & Security",
     ])
 
@@ -1827,7 +2266,7 @@ def render_workspace():
             ]
 
         if filtered.empty:
-            st.info("No orders match the current filter. Click 'Simulate Incoming Live Order' in the sidebar to test!")
+            st.info("No orders match the current filter. Use Gmail Order Parser or click 'Simulate Incoming Live Order' in the sidebar!")
         else:
             for _, row in filtered.iterrows():
                 plat_cls = {
@@ -1838,47 +2277,54 @@ def render_workspace():
                 }.get(row["platform"], "b-web")
 
                 rto_badge = (
-                    '<span class="badge b-rto-high">⚠️ High RTO Risk — Call Customer</span>'
+                    '<span class="badge b-rto-high">⚠️ High RTO Risk</span>'
                     if row["rto_risk"] == "High RTO"
                     else ""
                 )
                 proof_badge = (
-                    '<span class="badge" style="background:rgba(16,185,129,0.22);color:#6EE7B7;border:1px solid #10B981;">🎥 Proof Saved</span>'
+                    '<span class="badge" style="background:#ECFDF5;color:#047857;border:1px solid #6EE7B7;">✅ Proof Saved</span>'
                     if row["proof_recorded"] == 1
-                    else '<span class="badge" style="background:rgba(0,229,255,0.18);color:#7DD3FC;border:1px solid #00E5FF;">⏳ Proof Pending</span>'
+                    else '<span class="badge" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #93C5FD;">⏳ Proof Pending</span>'
                 )
+
+                sale_box_cls = "sale-box-blue" if row["rto_risk"] == "High RTO" else "sale-box-green"
+                sale_txt_clr = "#1D4ED8" if row["rto_risk"] == "High RTO" else "#047857"
+                card_tag = "Top Seller" if row["qty"] >= 2 else "Verified SKU"
 
                 render_html(f"""
                     <div class="order-card">
-                        <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between;">
-                            <div style="display:flex;gap:14px;align-items:center;">
-                                <div>{get_product_svg(row['icon_type'])}</div>
+                        <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;">
+                            <div style="display:flex;gap:14px;align-items:center;flex:1;min-width:260px;">
+                                {get_product_card_visual(row['icon_type'], card_tag)}
                                 <div>
-                                    <div style="margin-bottom:6px;">
+                                    <div style="margin-bottom:5px;">
                                         <span class="badge {plat_cls}">{html.escape(row['platform'])}</span>
                                         <span class="badge b-status">{html.escape(row['status'])}</span>
                                         {rto_badge}
                                         {proof_badge}
                                     </div>
-                                    <div style="font-size:1.12rem;font-weight:900;color:#FFFFFF;">
-                                        {html.escape(row['product_name'])} <span style="color:#00E5FF;">(Qty: {row['qty']})</span>
+                                    <div style="font-size:1.08rem;font-weight:900;color:#0F172A;">
+                                        {html.escape(row['product_name'])} <span style="color:#2563EB;">| Qty: {row['qty']}</span>
                                     </div>
-                                    <div style="font-size:0.88rem;color:#E2E8F0;margin-top:4px;font-weight:700;">
-                                        <strong style="color:#7DD3FC;">SKU:</strong> {html.escape(row['sku'])} &nbsp;|&nbsp;
-                                        <strong style="color:#7DD3FC;">Variant:</strong> {html.escape(row['variant'])} &nbsp;|&nbsp;
-                                        <strong style="color:#7DD3FC;">Order:</strong> {html.escape(row['order_id'])} &nbsp;|&nbsp;
-                                        <strong style="color:#7DD3FC;">AWB:</strong> {html.escape(row['awb_number'])}
+                                    <div style="font-size:0.85rem;color:#334155;margin-top:4px;font-weight:700;">
+                                        <strong style="color:#2563EB !important;">SKU:</strong> {html.escape(row['sku'])} &nbsp;|&nbsp;
+                                        <strong>Variant:</strong> {html.escape(row['variant'])}
                                     </div>
-                                    <div style="font-size:0.85rem;color:#CBD5E1;margin-top:4px;font-weight:700;">
-                                        Customer: <strong style="color:#FFFFFF;">{html.escape(row['customer_name'])}</strong> ({html.escape(row['city'])} - {html.escape(row['pincode'])}) •
-                                        Payment: <strong style="color:#00E5FF;">{html.escape(row['payment_mode'])}</strong> • {html.escape(row['created_at'])}
+                                    <div style="font-size:0.84rem;color:#334155;margin-top:2px;font-weight:700;">
+                                        <strong>Order:</strong> {html.escape(row['order_id'])} &nbsp;|&nbsp;
+                                        <strong style="color:#2563EB !important;">AWB:</strong> {html.escape(row['awb_number'])}
+                                    </div>
+                                    <div style="font-size:0.82rem;color:#475569;margin-top:3px;font-weight:700;">
+                                        👤 <strong>{html.escape(row['customer_name'])}</strong> ({html.escape(row['city'])} - {html.escape(row['pincode'])}) •
+                                        💳 <strong>{html.escape(row['payment_mode'])}</strong> • {html.escape(row['created_at'])}
                                     </div>
                                 </div>
                             </div>
-                            <div style="text-align:right;min-width:175px;">
-                                <div style="font-size:0.82rem;color:#CBD5E1;font-weight:700;">Sale: ₹{row['selling_price']:.0f} | Fees+GST: ₹{(row['platform_fee']+row['gst_amount']):.0f}</div>
-                                <div style="font-size:1.35rem;font-weight:900;color:#10B981;">Net Profit: ₹{row['net_profit']:.0f}</div>
-                                <div style="font-size:0.78rem;color:#7DD3FC;font-weight:700;">By: {html.escape(row['packed_by'])}</div>
+                            <div class="{sale_box_cls}">
+                                <div style="font-size:0.75rem;font-weight:800;color:{sale_txt_clr};">Sale Value</div>
+                                <div style="font-size:1.35rem;font-weight:900;color:{sale_txt_clr};">₹{row['selling_price']:.0f}</div>
+                                <div style="font-size:0.80rem;font-weight:800;color:#059669;margin-top:2px;">Profit: ₹{row['net_profit']:.0f}</div>
+                                <div style="font-size:0.70rem;color:#475569;margin-top:2px;">{html.escape(row['packed_by'])}</div>
                             </div>
                         </div>
                     </div>
@@ -1928,112 +2374,112 @@ def render_workspace():
                         st.code(wa_msg, language="markdown")
 
     # --------------------------------------------------------------------------
-    # TAB 2: PROFESSIONAL OMNIBOT AI VOICE & CHAT COPILOT
+    # TAB 2: REAL GMAIL ORDER EMAIL PARSER
     # --------------------------------------------------------------------------
     with tab2:
         render_html("""
-            <div class="order-card" style="padding:16px 20px;margin-bottom:12px;">
-                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
-                    <div>
-                        <div style="font-size:1.30rem;font-weight:900;color:#00E5FF;">🤖 OmniBot AI — Voice Recognition & Store Intelligence Copilot</div>
-                        <div style="font-size:0.86rem;color:#CBD5E1;margin-top:3px;">
-                            Speak hands-free or ask any question about live orders, net profit, low stock, High-RTO alerts, or execute packing commands.
-                        </div>
-                    </div>
-                    <span class="status-pill">● Real-Time Store Data Connected</span>
+            <div class="order-card" style="padding:18px 20px;">
+                <div style="font-size:1.25rem;font-weight:900;color:#2563EB;">📧 Real Gmail Order Email Parser (Zero Marketplace API Needed)</div>
+                <div style="font-size:0.88rem;color:#334155;margin-top:4px;">
+                    Automatically reads incoming order emails from <strong>Amazon, Flipkart, Meesho, and your Website</strong>, extracts Order ID, SKU, Product Photo, Customer Address, and pushes live cards to all connected phones.
                 </div>
             </div>
         """)
 
-        # Interactive Voice Recognition & Text-to-Speech Console
-        last_assistant_msg = ""
-        for m in reversed(st.session_state["chat_history"]):
-            if m["role"] == "assistant":
-                last_assistant_msg = m["text"]
-                break
-        render_voice_recognition_widget(last_assistant_msg)
+        gp_col1, gp_col2 = st.columns([1, 1.15], gap="large")
 
-        # Quick-Ask Prompt Chips
-        st.markdown("**Quick Voice / One-Tap Questions:**")
-        qc1, qc2, qc3, qc4 = st.columns(4)
-        quick_prompt = None
-        with qc1:
-            if st.button("📊 Today's Profit & Sales", use_container_width=True):
-                quick_prompt = "What is today's net profit and sales summary?"
-        with qc2:
-            if st.button("📦 Pending Orders List", use_container_width=True):
-                quick_prompt = "Show all pending orders to pack"
-        with qc3:
-            if st.button("⚠️ High RTO Risk Check", use_container_width=True):
-                quick_prompt = "Check High RTO COD orders"
-        with qc4:
-            if st.button("🔴 Low Stock Alerts", use_container_width=True):
-                quick_prompt = "Which SKUs are low in stock?"
+        with gp_col1:
+            st.markdown("### 1. Live Gmail Inbox Auto-Sync (IMAP)")
+            st.caption("Enter your seller Gmail and 16-character Google App Password to scan your real inbox for new orders.")
+            with st.form("gmail_imap_form"):
+                imap_email = st.text_input("Seller Gmail Address", value=user["email"])
+                imap_app_pwd = st.text_input("16-Digit Google App Password", type="password", placeholder="xxxx xxxx xxxx xxxx")
+                scan_limit = st.slider("Recent Emails to Scan", min_value=5, max_value=40, value=15)
+                if st.form_submit_button("🔄 Scan Gmail & Import Real Orders", use_container_width=True):
+                    if not (imap_email.strip() and imap_app_pwd.strip()):
+                        st.warning("Please enter both your Gmail address and 16-digit Google App Password.")
+                    else:
+                        with st.spinner("Scanning Gmail inbox for Amazon, Flipkart & Meesho order emails..."):
+                            cnt, msg_out = fetch_real_gmail_orders(imap_email, imap_app_pwd, scan_limit)
+                        if cnt > 0:
+                            st.success(msg_out)
+                            st.rerun()
+                        else:
+                            st.info(msg_out)
 
-        if quick_prompt:
-            st.session_state["chat_history"].append({
-                "role": "user",
-                "text": quick_prompt,
-                "time": datetime.now().strftime("%H:%M"),
-            })
-            ans, _ = ask_omnibot_ai(quick_prompt, user, current_phone)
-            st.session_state["chat_history"].append({
-                "role": "assistant",
-                "text": ans,
-                "time": datetime.now().strftime("%H:%M"),
-            })
-            st.rerun()
-
-        st.markdown("---")
-
-        # Professional Chat Transcript Container
-        for msg in st.session_state["chat_history"]:
-            if msg["role"] == "user":
-                render_html(f"""
-                    <div class="chat-box-user">
-                        <div class="chat-meta" style="color:#7DD3FC;">👤 {html.escape(user['full_name'])} • {html.escape(msg['time'])}</div>
-                        <div style="font-size:0.95rem;font-weight:700;color:#FFFFFF;">{html.escape(msg['text'])}</div>
-                    </div>
-                """)
-            else:
-                render_html(f"""
-                    <div class="chat-box-bot">
-                        <div class="chat-meta" style="color:#10B981;">🤖 OmniBot AI Copilot • {html.escape(msg['time'])}</div>
-                    </div>
-                """)
-                st.markdown(msg["text"])
-
-        # Professional Chat Input Bar
-        with st.form("omnibot_chat_form", clear_on_submit=True):
-            ci1, ci2, ci3 = st.columns([4, 1.1, 0.8])
-            with ci1:
-                user_msg = st.text_input(
-                    "Message OmniBot AI",
-                    placeholder="Ask anything (e.g., 'How much profit on Meesho?', 'Pack MSH-90481', 'How do 4x6 slips work?')...",
-                    label_visibility="collapsed",
+            with st.expander("ℹ️ How to get a 16-Digit Google App Password in 30 Seconds"):
+                st.markdown(
+                    """
+                    1. Open your **Google Account → Security → 2-Step Verification** (ensure it is ON).
+                    2. Scroll down to **App passwords**, select **Mail**, and click **Generate**.
+                    3. Copy the 16-letter code and paste it above—OmniPack AI will safely read order alerts without needing marketplace developer API approvals.
+                    """
                 )
-            with ci2:
-                send_clicked = st.form_submit_button("Send ➤", use_container_width=True)
-            with ci3:
-                clear_clicked = st.form_submit_button("Clear", use_container_width=True)
 
-            if clear_clicked:
-                st.session_state["chat_history"] = [st.session_state["chat_history"][0]]
-                st.rerun()
+        with gp_col2:
+            st.markdown("### 2. Instant Order Email Text Parser (Test or Paste Any Email)")
+            st.caption("Paste the text of any Amazon, Flipkart, or Meesho order email below—the parser will extract all fields and create a live order card immediately.")
 
-            if send_clicked and user_msg.strip():
-                st.session_state["chat_history"].append({
-                    "role": "user",
-                    "text": user_msg.strip(),
-                    "time": datetime.now().strftime("%H:%M"),
-                })
-                reply, _ = ask_omnibot_ai(user_msg.strip(), user, current_phone)
-                st.session_state["chat_history"].append({
-                    "role": "assistant",
-                    "text": reply,
-                    "time": datetime.now().strftime("%H:%M"),
-                })
-                st.rerun()
+            sample_choice = st.selectbox(
+                "Load Sample Order Email to Test Parser",
+                [
+                    "Custom Paste (Type or Paste Below)",
+                    "Sample Meesho Order Email",
+                    "Sample Amazon Order Email",
+                    "Sample Flipkart Order Email",
+                ],
+            )
+            sample_texts = {
+                "Custom Paste (Type or Paste Below)": "",
+                "Sample Meesho Order Email": (
+                    "Congratulations! You have received a new order from Meesho Supplier Panel.\n"
+                    "Order ID: MSH-98241\n"
+                    "AWB: DLV99283711IN\n"
+                    "Product: Warm White Curtain String LED Lights (3x3m) | SKU: SKU-LED-300\n"
+                    "Quantity: 2\n"
+                    "Selling Price: ₹898\n"
+                    "Payment Mode: Prepaid\n"
+                    "Customer Name: Ankit Verma\n"
+                    "City: Ranchi, Jharkhand - 834001"
+                ),
+                "Sample Amazon Order Email": (
+                    "Amazon Seller Central - Sold, Ship Now!\n"
+                    "Order ID: AMZ-408-9182\n"
+                    "Tracking AWB: AMZ77412908IN\n"
+                    "Item: Men Quilted Windproof Bomber Winter Jacket (SKU-JKT-804)\n"
+                    "Qty: 1 | Price: Rs. 999 | Prepaid\n"
+                    "Buyer: Neha Singh | City: Patna, Bihar - 800001"
+                ),
+                "Sample Flipkart Order Email": (
+                    "Flipkart Seller Hub: New Order Alert\n"
+                    "Order ID: FLK-OD88210\n"
+                    "AWB: FMP55192034IN\n"
+                    "Product: Artificial Areca Palm Indoor Plant with Pot (SKU-PLT-012)\n"
+                    "Quantity: 1 | Amount: ₹599 | COD\n"
+                    "Customer: Rohit Das | City: Kolkata, WB - 700091"
+                ),
+            }
+
+            raw_email_input = st.text_area(
+                "Order Email Content",
+                value=sample_texts[sample_choice],
+                height=190,
+                placeholder="Paste your order notification email text here...",
+            )
+
+            if st.button("⚡ Parse Email & Push Live Order Card", use_container_width=True):
+                if not raw_email_input.strip():
+                    st.warning("Please paste an order email or select a sample email above.")
+                else:
+                    parsed_data = parse_order_email_text(raw_email_input)
+                    if save_parsed_order_to_db(parsed_data):
+                        st.success(
+                            f"✅ Parsed **{parsed_data['platform']}** Order **`{parsed_data['order_id']}`** "
+                            f"({parsed_data['product_name']} × {parsed_data['qty']}) and pushed to Live Order Feed!"
+                        )
+                        st.rerun()
+                    else:
+                        st.warning(f"Order `{parsed_data['order_id']}` is already imported in your Live Order Feed.")
 
     # --------------------------------------------------------------------------
     # TAB 3: SMART SKU BATCHING & BULK 4x6 SLIP STUDIO
@@ -2127,8 +2573,7 @@ def render_workspace():
     # TAB 5: CROSS-PLATFORM AUTO INVENTORY SYNC & PROFIT ANALYTICS
     # --------------------------------------------------------------------------
     with tab5:
-        st.subheader("Real-Time Cross-Marketplace Inventory Sync & Restock Control")
-        st.caption("Updating stock here automatically pushes live inventory counts to Amazon, Flipkart, Meesho, and your D2C Website.")
+        st.subheader("Real-Time Inventory Control & Channel Profit Breakdown")
 
         with st.expander("➕ Add New Product / SKU to Catalog"):
             with st.form("add_sku_form"):
@@ -2142,7 +2587,7 @@ def render_workspace():
                     new_stock = st.number_input("Initial Stock Qty", min_value=1, max_value=10000, value=20)
                     new_ucost = st.number_input("Product Manufacturing / Buy Cost (₹)", min_value=1.0, value=220.0)
                     new_sprice = st.number_input("Marketplace Selling Price (₹)", min_value=1.0, value=549.0)
-                if st.form_submit_button("Save SKU & Sync Across Marketplaces", use_container_width=True):
+                if st.form_submit_button("Save SKU to Catalog", use_container_width=True):
                     if new_sku.strip() and new_pname.strip():
                         with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
@@ -2159,35 +2604,24 @@ def render_workspace():
                                 ),
                             )
                             conn.commit()
-                        st.success(f"SKU {new_sku.upper()} added and synced!")
+                        st.success(f"SKU {new_sku.upper()} added!")
                         st.rerun()
 
         for _, item in inv_df.iterrows():
             low_tag = "🔴 LOW STOCK" if item["stock_qty"] <= 5 else "🟢 HEALTHY"
-            active_channels = []
-            if item["amazon_active"]:
-                active_channels.append("AMZ")
-            if item["flipkart_active"]:
-                active_channels.append("FLK")
-            if item["meesho_active"]:
-                active_channels.append("MSH")
-            if item["web_active"]:
-                active_channels.append("WEB")
-            synced_str = ", ".join(active_channels) if active_channels else "Paused (0 Stock)"
-
             render_html(f"""
                 <div class="order-card" style="padding:14px 16px;margin-bottom:8px;">
                     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
                         <div>
-                            <strong style="font-size:1.02rem;color:#FFFFFF;">{html.escape(item['product_name'])}</strong>
-                            <span class="badge b-amazon" style="margin-left:6px;">{html.escape(item['sku'])}</span>
-                            <div style="font-size:0.84rem;color:#E2E8F0;margin-top:4px;font-weight:700;">
-                                {html.escape(item['variant'])} • Cost: <strong style="color:#7DD3FC;">₹{item['unit_cost']:.0f}</strong> •
-                                Price: <strong style="color:#10B981;">₹{item['selling_price']:.0f}</strong> • {low_tag}
+                            <strong style="font-size:1.02rem;color:#0F172A;">{html.escape(item['product_name'])}</strong>
+                            <span class="badge b-flipkart" style="margin-left:6px;">{html.escape(item['sku'])}</span>
+                            <div style="font-size:0.84rem;color:#334155;margin-top:4px;font-weight:700;">
+                                {html.escape(item['variant'])} • Cost: <strong>₹{item['unit_cost']:.0f}</strong> •
+                                Price: <strong style="color:#059669 !important;">₹{item['selling_price']:.0f}</strong> • {low_tag}
                             </div>
                         </div>
-                        <div style="font-size:0.84rem;color:#00E5FF;font-weight:800;">
-                            Synced Channels: {synced_str}
+                        <div style="font-size:0.84rem;color:#2563EB;font-weight:800;">
+                            Stock: {int(item['stock_qty'])} Units
                         </div>
                     </div>
                 </div>
@@ -2204,27 +2638,14 @@ def render_workspace():
                 )
             with ic2:
                 st.write("")
-                if st.button(f"🔄 Sync {item['sku']}", key=f"sync_{item['sku']}", use_container_width=True):
-                    state_flag = 1 if new_qty > 0 else 0
+                if st.button(f"🔄 Update {item['sku']}", key=f"sync_{item['sku']}", use_container_width=True):
                     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         conn.execute(
-                            """
-                            UPDATE inventory
-                            SET stock_qty = ?, amazon_active = ?, flipkart_active = ?, meesho_active = ?, web_active = ?, last_synced = ?
-                            WHERE sku = ?
-                            """,
-                            (
-                                int(new_qty),
-                                state_flag,
-                                state_flag,
-                                state_flag,
-                                state_flag,
-                                datetime.now().strftime("%Y-%m-%d %H:%M"),
-                                item["sku"],
-                            ),
+                            "UPDATE inventory SET stock_qty = ?, last_synced = ? WHERE sku = ?",
+                            (int(new_qty), datetime.now().strftime("%Y-%m-%d %H:%M"), item["sku"]),
                         )
                         conn.commit()
-                    st.toast(f"Stock updated to {new_qty} across all 4 channels!", icon="🔄")
+                    st.toast(f"Stock updated to {new_qty}!", icon="🔄")
                     st.rerun()
 
         st.markdown("---")
@@ -2242,76 +2663,38 @@ def render_workspace():
                 render_html(f"""
                     <div class="order-card" style="padding:14px 16px;margin-bottom:10px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                            <strong style="font-size:1.05rem;color:#00E5FF;">{html.escape(crow['platform'])} ({int(crow['Orders'])} Orders)</strong>
-                            <span style="font-size:0.95rem;font-weight:900;color:#FFFFFF;">
-                                Gross: ₹{crow['Gross_Sales']:,.0f} &nbsp;|&nbsp; <span style="color:#10B981;">Net Profit: ₹{crow['Net_Profit']:,.0f}</span>
+                            <strong style="font-size:1.05rem;color:#2563EB !important;">{html.escape(crow['platform'])} ({int(crow['Orders'])} Orders)</strong>
+                            <span style="font-size:0.95rem;font-weight:900;color:#0F172A;">
+                                Gross: ₹{crow['Gross_Sales']:,.0f} &nbsp;|&nbsp; <span style="color:#059669;">Net Profit: ₹{crow['Net_Profit']:,.0f}</span>
                             </span>
                         </div>
-                        <div style="background:#0F172A;border-radius:999px;height:12px;overflow:hidden;margin-bottom:6px;">
-                            <div style="background:linear-gradient(90deg,#00E5FF,#38BDF8);width:{pct}%;height:100%;"></div>
+                        <div style="background:#E2E8F0;border-radius:999px;height:12px;overflow:hidden;margin-bottom:6px;">
+                            <div style="background:linear-gradient(90deg,#2563EB,#60A5FA);width:{pct}%;height:100%;"></div>
                         </div>
-                        <div style="background:#0F172A;border-radius:999px;height:10px;overflow:hidden;">
-                            <div style="background:linear-gradient(90deg,#059669,#10B981);width:{profit_pct}%;height:100%;"></div>
+                        <div style="background:#E2E8F0;border-radius:999px;height:10px;overflow:hidden;">
+                            <div style="background:linear-gradient(90deg,#059669,#34D399);width:{profit_pct}%;height:100%;"></div>
                         </div>
                     </div>
                 """)
 
     # --------------------------------------------------------------------------
-    # TAB 6: AI DAILY HISAB & QUICK COMMANDS
+    # TAB 6: ABOUT, PRIVACY POLICY, TERMS & SECURITY CENTER
     # --------------------------------------------------------------------------
     with tab6:
-        st.subheader("9:00 PM Automated Daily Hisab & Quick Packing Commands")
-
-        col_rep, col_cmd = st.columns([1.15, 1], gap="large")
-        with col_rep:
-            gross_rev = orders_df["selling_price"].sum() if not orders_df.empty else 0.0
-            dispatched_cnt = len(orders_df[orders_df["status"] == "Dispatched"]) if not orders_df.empty else 0
-            high_rto_cnt = len(orders_df[orders_df["rto_risk"] == "High RTO"]) if not orders_df.empty else 0
-
-            daily_summary = (
-                f"📊 *OMNIPACK AI — DAILY SELLER REPORT ({datetime.now().strftime('%d %b %Y')})*\n"
-                f"Store: {user['store_name']}\n"
-                f"----------------------------------------\n"
-                f"• Total Orders Received: {total_orders}\n"
-                f"• Packed & Ready: {packed_ready} | Dispatched: {dispatched_cnt}\n"
-                f"• Pending Packing: {pending_pack}\n"
-                f"• High-RTO COD Warnings: {high_rto_cnt}\n"
-                f"• Gross Sales Value: ₹{gross_rev:,.2f}\n"
-                f"• True Net Profit (After Fees & GST): ₹{total_profit:,.2f}\n"
-                f"• Low-Stock SKUs (5 or fewer units): {low_stock_cnt}\n"
-                f"----------------------------------------\n"
-                f"✅ All {len(devices)} connected phones are in sync."
-            )
-            st.text_area("Ready-to-Send Daily Owner Summary (WhatsApp / Telegram)", value=daily_summary, height=265)
-
-        with col_cmd:
-            st.markdown("**Quick Packing Command Console**")
-            st.caption("Type or use the Voice AI Copilot tab to run hands-free commands (e.g., 'Pack MSH-90481').")
-            cmd_input = st.text_input("Enter Quick Command", placeholder="e.g., Pack MSH-90481")
-            if st.button("Execute Command", use_container_width=True):
-                ans, did_change = ask_omnibot_ai(cmd_input, user, current_phone)
-                st.success(ans)
-                if did_change:
-                    st.rerun()
-
-    # --------------------------------------------------------------------------
-    # TAB 7: ABOUT, PRIVACY POLICY, TERMS & SECURITY / GOOGLE OAUTH SETUP
-    # --------------------------------------------------------------------------
-    with tab7:
-        st.subheader("Platform Governance, Security Center & Google OAuth Setup")
-        sub1, sub2, sub3, sub4 = st.tabs(["About OmniPack AI", "Privacy Policy", "Terms of Service", "Security & Google Auth"])
+        st.subheader("Platform Governance, Security Center & About OmniPack AI")
+        sub1, sub2, sub3, sub4 = st.tabs(["About OmniPack AI", "Privacy Policy", "Terms of Service", "Security & Password"])
 
         with sub1:
             st.markdown(
                 """
                 ### About OmniPack AI
                 **OmniPack AI** is engineered specifically for modern multi-channel e-commerce sellers operating across
-                **Amazon, Flipkart, Meesho, and Direct-to-Consumer (D2C) websites**.
+                **Amazon, Flipkart, Meesho, and Direct-to-Consumer (D2C) websites** without requiring complex marketplace developer APIs.
 
                 **Core Mission:**
-                - **Voice-Enabled AI Copilot:** OmniBot AI answers questions about live orders, profit, stock, and app workflows hands-free.
-                - **Eliminate Packing Mistakes:** Every incoming order alert displays the exact product photograph, SKU, color/size variant, and a print-ready 4×6 thermal shipping label.
-                - **Unify Team Phones:** Connect owner, warehouse packer, and dispatch staff smartphones on a single real-time sync bus.
+                - **Baby Omni Voice Copilot:** Bottom-right floating mini baby human AI watches live orders, answers app questions, calculates profit, downloads 4×6 slips, and updates packing statuses automatically via voice commands.
+                - **Gmail Order Email Parser:** Automatically converts order confirmation emails into visual packing alerts across all connected phones.
+                - **Eliminate Packing Mistakes:** Every incoming order alert displays the exact product visual, SKU, color/size variant, and a print-ready 4×6 thermal shipping label.
                 - **Protect Seller Margins:** Built-in net-profit calculation, high-RTO COD risk detection, and timestamped packing video/photo logs safeguard sellers against false returns.
                 """
             )
@@ -2320,7 +2703,7 @@ def render_workspace():
             st.markdown(
                 """
                 ### Privacy Policy (Effective 2026)
-                1. **Data Collection Scope:** OmniPack AI processes order metadata, SKU catalog details, shipping labels, and packing proof media strictly to fulfill seller operations.
+                1. **Data Collection Scope:** OmniPack AI processes order emails, SKU catalog details, shipping labels, and packing proof media strictly to fulfill seller operations.
                 2. **Customer PII Protection:** Buyer names, addresses, and phone numbers are used solely for generating 4×6 shipping slips and courier handover manifests.
                 3. **Zero Third-Party Monetization:** We never sell, rent, or share seller sales figures, supplier costs, or customer records with third-party advertisers.
                 4. **User Rights (DPDP & GDPR Compliance):** Sellers retain full ownership of their workspace records and may export or permanently delete their account data at any time.
@@ -2331,22 +2714,14 @@ def render_workspace():
             st.markdown(
                 """
                 ### Terms of Service
-                1. **Authorized Marketplace Integration:** Sellers must connect only authorized Amazon SP-API, Flipkart Seller, Meesho Supplier, or personal website accounts they legally own or manage.
+                1. **Authorized Seller Email Use:** Sellers must connect only authorized Gmail accounts receiving their own legitimate marketplace order notifications.
                 2. **Packing Proof Integrity:** Video and photographic evidence stored in the Return-Fraud Vault must accurately reflect actual dispatched items.
-                3. **Service Availability:** OmniPack AI provides real-time local and cloud database synchronization; sellers should maintain regular backups of thermal manifests and accounting exports.
+                3. **Service Availability:** OmniPack AI provides real-time multi-device synchronization; sellers should maintain regular backups of thermal manifests and accounting exports.
                 """
             )
 
         with sub4:
-            st.markdown("### Google OAuth & Gemini AI Secrets Configuration")
-            st.info(
-                "Your Gmail login is active with persistent refresh-safe sessions. In **Streamlit Cloud → App Settings → Secrets**, "
-                "you can optionally add:\n\n"
-                "`GEMINI_API_KEY = \"your-gemini-api-key\"` (upgrades OmniBot AI with generative reasoning)\n\n"
-                "`GOOGLE_CLIENT_ID = \"your-google-client-id.apps.googleusercontent.com\"`"
-            )
-
-            st.markdown("### Update Password")
+            st.markdown("### Update Account Password")
             with st.form("change_pwd_form"):
                 cur_p = st.text_input("Current Password", type="password")
                 new_p = st.text_input("New Password", type="password")
@@ -2384,6 +2759,17 @@ def render_workspace():
                         st.rerun()
 
     render_footer()
+
+    # Render Always-Active Bottom-Right Floating Mini Baby Human Voice Copilot
+    render_floating_baby_human_copilot(
+        user=user,
+        orders_df=orders_df,
+        inv_df=inv_df,
+        devices=devices,
+        proofs_df=proofs_df,
+        current_phone=current_phone,
+        last_action_feedback=last_action_feedback,
+    )
 
 
 # ==============================================================================
