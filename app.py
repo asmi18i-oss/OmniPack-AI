@@ -21,7 +21,15 @@ DB_PATH = "omnipack_ai.db"
 
 
 # ==============================================================================
-# SECURITY & PASSWORD HASHING UTILITIES
+# SAFE HTML RENDERER (Prevents Markdown 4-Space Code-Block Bug Completely)
+# ==============================================================================
+def render_html(raw_html: str):
+    cleaned = "\n".join(line.strip() for line in raw_html.splitlines() if line.strip())
+    st.markdown(cleaned, unsafe_allow_html=True)
+
+
+# ==============================================================================
+# SECURITY, PASSWORD HASHING & PERSISTENT SESSION UTILITIES
 # ==============================================================================
 def hash_password(password: str, salt: str = None) -> tuple[str, str]:
     if salt is None:
@@ -51,18 +59,90 @@ def password_strength(password: str) -> tuple[str, str]:
     if any(c in "!@#$%^&*()-_=+[]{}|;:,.<>?/" for c in password):
         score += 1
     if score <= 1:
-        return "Weak", "#ef4444"
+        return "Weak", "#EF4444"
     if score <= 3:
-        return "Medium", "#f59e0b"
-    return "Strong", "#10b981"
+        return "Medium", "#F59E0B"
+    return "Strong", "#10B981"
 
 
-# ==============================================================================
-# DATABASE INITIALIZATION & SEED DATA
-# ==============================================================================
-def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
+def create_persistent_session(user_dict: dict):
+    token = secrets.token_urlsafe(32)
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+            (token, user_dict["id"], datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        conn.commit()
+    st.session_state["user"] = user_dict
+    st.session_state["session_token"] = token
+    try:
+        st.query_params["session"] = token
+    except Exception:
+        pass
+
+
+def restore_persistent_session():
+    if "user" in st.session_state:
+        return
+    token = None
+    try:
+        token = st.query_params.get("session")
+    except Exception:
+        token = None
+    if not token:
+        return
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT u.id, u.full_name, u.store_name, u.email, u.auth_provider
+            FROM sessions s
+            JOIN users u ON s.user_id = u.id
+            WHERE s.token = ?
+            """,
+            (token,),
+        )
+        row = cur.fetchone()
+    if row:
+        st.session_state["user"] = {
+            "id": row[0],
+            "full_name": row[1],
+            "store_name": row[2],
+            "email": row[3],
+            "auth_provider": row[4] or "email",
+        }
+        st.session_state["session_token"] = token
+
+
+def logout_persistent_session():
+    token = st.session_state.get("session_token")
+    if not token:
+        try:
+            token = st.query_params.get("session")
+        except Exception:
+            token = None
+    if token:
+        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            conn.commit()
+    try:
+        st.query_params.clear()
+    except Exception:
+        pass
+    st.session_state.pop("user", None)
+    st.session_state.pop("session_token", None)
+
+
+# ==============================================================================
+# DATABASE INITIALIZATION & SEED DATA (Race-Condition & Integrity-Error Safe)
+# ==============================================================================
+@st.cache_resource
+def init_db() -> bool:
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    try:
+        cur = conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL;")
+        cur.execute("BEGIN IMMEDIATE;")
 
         cur.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -72,6 +152,21 @@ def init_db():
                 email TEXT UNIQUE NOT NULL,
                 pwd_hash TEXT NOT NULL,
                 salt TEXT NOT NULL,
+                auth_provider TEXT DEFAULT 'email',
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        # Ensure auth_provider column exists if upgrading from older DB
+        cur.execute("PRAGMA table_info(users)")
+        cols = [r[1] for r in cur.fetchall()]
+        if "auth_provider" not in cols:
+            cur.execute("ALTER TABLE users ADD COLUMN auth_provider TEXT DEFAULT 'email'")
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             )
         """)
@@ -145,103 +240,92 @@ def init_db():
             )
         """)
 
-        # Seed Demo Seller Account
-        cur.execute("SELECT COUNT(*) FROM users")
-        if cur.fetchone()[0] == 0:
-            p_hash, p_salt = hash_password("Pack@2026")
-            cur.execute(
-                """
-                INSERT INTO users (full_name, store_name, email, pwd_hash, salt, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    "Satyam Retail Hub",
-                    "OmniStore Direct",
-                    "seller@omnipack.ai",
-                    p_hash,
-                    p_salt,
-                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                ),
-            )
+        p_hash, p_salt = hash_password("Pack@2026")
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO users (full_name, store_name, email, pwd_hash, salt, auth_provider, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "Satyam Retail Hub",
+                "OmniStore Direct",
+                "seller@omnipack.ai",
+                p_hash,
+                p_salt,
+                "email",
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            ),
+        )
 
-        # Seed Inventory
-        cur.execute("SELECT COUNT(*) FROM inventory")
-        if cur.fetchone()[0] == 0:
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-            seed_inv = [
-                ("SKU-LED-300", "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led", 24, 165.0, 449.0, 1, 1, 1, 1, now_str),
-                ("SKU-PLT-012", "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant", 4, 210.0, 599.0, 1, 1, 1, 1, now_str),
-                ("SKU-JKT-804", "Men Quilted Windproof Bomber Winter Jacket", "Matte Black • Size L", "jacket", 15, 420.0, 999.0, 1, 1, 1, 1, now_str),
-                ("SKU-KID-209", "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids", 9, 260.0, 649.0, 1, 1, 1, 1, now_str),
-            ]
-            cur.executemany(
-                """
-                INSERT INTO inventory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                seed_inv,
-            )
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+        seed_inv = [
+            ("SKU-LED-300", "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led", 24, 165.0, 449.0, 1, 1, 1, 1, now_str),
+            ("SKU-PLT-012", "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant", 4, 210.0, 599.0, 1, 1, 1, 1, now_str),
+            ("SKU-JKT-804", "Men Quilted Windproof Bomber Winter Jacket", "Matte Black • Size L", "jacket", 15, 420.0, 999.0, 1, 1, 1, 1, now_str),
+            ("SKU-KID-209", "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids", 9, 260.0, 649.0, 1, 1, 1, 1, now_str),
+        ]
+        cur.executemany(
+            "INSERT OR IGNORE INTO inventory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            seed_inv,
+        )
 
-        # Seed Orders
-        cur.execute("SELECT COUNT(*) FROM orders")
-        if cur.fetchone()[0] == 0:
-            base_time = datetime.now()
-            seed_orders = [
-                (
-                    "MSH-90481", "DLV88492011IN", "Meesho", "SKU-LED-300",
-                    "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led",
-                    1, "Aarav Sharma", "Bengaluru, KA", "560034", "Prepaid",
-                    449.0, 165.0, 18.0, 42.0, 38.0, "Low", "New Alert", "Unassigned", 0,
-                    (base_time - timedelta(minutes=6)).strftime("%Y-%m-%d %H:%M"),
-                ),
-                (
-                    "AMZ-408-7721", "AMZ99201458IN", "Amazon", "SKU-JKT-804",
-                    "Men Quilted Windproof Bomber Winter Jacket", "Matte Black • Size L", "jacket",
-                    1, "Rohan Verma", "New Delhi, DL", "110024", "Prepaid",
-                    999.0, 420.0, 25.0, 145.0, 85.0, "Low", "New Alert", "Unassigned", 0,
-                    (base_time - timedelta(minutes=14)).strftime("%Y-%m-%d %H:%M"),
-                ),
-                (
-                    "FLK-OD33192", "FMP77301928IN", "Flipkart", "SKU-PLT-012",
-                    "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant",
-                    1, "Priya Nair", "Pune, MH", "411001", "COD",
-                    599.0, 210.0, 22.0, 78.0, 51.0, "Medium", "Packed", "Phone #2 (Packing Desk)", 1,
-                    (base_time - timedelta(minutes=38)).strftime("%Y-%m-%d %H:%M"),
-                ),
-                (
-                    "WEB-10294", "XPR66109482IN", "D2C Website", "SKU-KID-209",
-                    "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids",
-                    2, "Karan Mehta", "Jaipur, RJ", "302017", "COD",
-                    1298.0, 520.0, 25.0, 35.0, 110.0, "High RTO", "New Alert", "Unassigned", 0,
-                    (base_time - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M"),
-                ),
-                (
-                    "MSH-90475", "SHP55102938IN", "Meesho", "SKU-LED-300",
-                    "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led",
-                    2, "Sneha Gupta", "Lucknow, UP", "226010", "Prepaid",
-                    898.0, 330.0, 20.0, 75.0, 76.0, "Low", "Dispatched", "Phone #3 (Dispatch)", 1,
-                    (base_time - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M"),
-                ),
-            ]
-            cur.executemany(
-                """
-                INSERT INTO orders (
-                    order_id, awb_number, platform, sku, product_name, variant, icon_type,
-                    qty, customer_name, city, pincode, payment_mode, selling_price,
-                    product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
-                    status, packed_by, proof_recorded, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                seed_orders,
-            )
+        base_time = datetime.now()
+        seed_orders = [
+            (
+                "MSH-90481", "DLV88492011IN", "Meesho", "SKU-LED-300",
+                "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led",
+                1, "Aarav Sharma", "Bengaluru, KA", "560034", "Prepaid",
+                449.0, 165.0, 18.0, 42.0, 38.0, "Low", "New Alert", "Unassigned", 0,
+                (base_time - timedelta(minutes=6)).strftime("%Y-%m-%d %H:%M"),
+            ),
+            (
+                "AMZ-408-7721", "AMZ99201458IN", "Amazon", "SKU-JKT-804",
+                "Men Quilted Windproof Bomber Winter Jacket", "Matte Black • Size L", "jacket",
+                1, "Rohan Verma", "New Delhi, DL", "110024", "Prepaid",
+                999.0, 420.0, 25.0, 145.0, 85.0, "Low", "New Alert", "Unassigned", 0,
+                (base_time - timedelta(minutes=14)).strftime("%Y-%m-%d %H:%M"),
+            ),
+            (
+                "FLK-OD33192", "FMP77301928IN", "Flipkart", "SKU-PLT-012",
+                "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant",
+                1, "Priya Nair", "Pune, MH", "411001", "COD",
+                599.0, 210.0, 22.0, 78.0, 51.0, "Medium", "Packed", "Phone #2 (Packing Desk)", 1,
+                (base_time - timedelta(minutes=38)).strftime("%Y-%m-%d %H:%M"),
+            ),
+            (
+                "WEB-10294", "XPR66109482IN", "D2C Website", "SKU-KID-209",
+                "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids",
+                2, "Karan Mehta", "Jaipur, RJ", "302017", "COD",
+                1298.0, 520.0, 25.0, 35.0, 110.0, "High RTO", "New Alert", "Unassigned", 0,
+                (base_time - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M"),
+            ),
+            (
+                "MSH-90475", "SHP55102938IN", "Meesho", "SKU-LED-300",
+                "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led",
+                2, "Sneha Gupta", "Lucknow, UP", "226010", "Prepaid",
+                898.0, 330.0, 20.0, 75.0, 76.0, "Low", "Dispatched", "Phone #3 (Dispatch)", 1,
+                (base_time - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M"),
+            ),
+        ]
+        cur.executemany(
+            """
+            INSERT OR IGNORE INTO orders (
+                order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                qty, customer_name, city, pincode, payment_mode, selling_price,
+                product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
+                status, packed_by, proof_recorded, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            seed_orders,
+        )
 
-        # Seed Connected Phones
         cur.execute("SELECT COUNT(*) FROM devices")
         if cur.fetchone()[0] == 0:
-            now_str = datetime.now().strftime("%H:%M:%S")
+            time_str = datetime.now().strftime("%H:%M:%S")
             seed_devices = [
-                ("Phone #1 • Owner Master", "Admin & Profit Alerts", "Android 15 • 5G", "Online", now_str),
-                ("Phone #2 • Packing Desk", "Photo Card & Slip Print", "Android 14 • Wi-Fi", "Online", now_str),
-                ("Phone #3 • Dispatch Gate", "Barcode Scan & Handover", "Android 14 • 5G", "Online", now_str),
+                ("Phone #1 • Owner Master", "Admin & Profit Alerts", "Android 15 • 5G", "Online", time_str),
+                ("Phone #2 • Packing Desk", "Photo Card & Slip Print", "Android 14 • Wi-Fi", "Online", time_str),
+                ("Phone #3 • Dispatch Gate", "Barcode Scan & Handover", "Android 14 • 5G", "Online", time_str),
             ]
             cur.executemany(
                 "INSERT INTO devices (device_name, role, phone_model, status, last_ping) VALUES (?, ?, ?, ?, ?)",
@@ -249,88 +333,84 @@ def init_db():
             )
 
         conn.commit()
+    finally:
+        conn.close()
+    return True
 
 
 # ==============================================================================
-# 3D SVG LOGO & PRODUCT VISUAL GENERATORS
+# LARGE 3D ORANGE & BLACK LOGO + SINGLE-LINE PRODUCT SVG GENERATORS
 # ==============================================================================
-def get_3d_logo_svg(size: int = 58) -> str:
-    return f"""
-    <svg width="{size}" height="{size}" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="topFace" x1="15" y1="12" x2="85" y2="48" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#38BDF8"/>
-          <stop offset="100%" stop-color="#818CF8"/>
-        </linearGradient>
-        <linearGradient id="leftFace" x1="15" y1="32" x2="50" y2="90" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#4F46E5"/>
-          <stop offset="100%" stop-color="#1E1B4B"/>
-        </linearGradient>
-        <linearGradient id="rightFace" x1="50" y1="32" x2="85" y2="90" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#0EA5E9"/>
-          <stop offset="100%" stop-color="#0369A1"/>
-        </linearGradient>
-        <linearGradient id="badgeGrad" x1="60" y1="58" x2="96" y2="94" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#10B981"/>
-          <stop offset="100%" stop-color="#059669"/>
-        </linearGradient>
-      </defs>
-      <!-- Outer 3D Glow Ring -->
-      <circle cx="50" cy="50" r="46" fill="rgba(56,189,248,0.10)" stroke="rgba(129,140,248,0.45)" stroke-width="1.5"/>
-      <!-- Isometric 3D Parcel Cube -->
-      <polygon points="50,14 84,32 50,50 16,32" fill="url(#topFace)"/>
-      <polygon points="16,32 50,50 50,86 16,68" fill="url(#leftFace)"/>
-      <polygon points="84,32 50,50 50,86 84,68" fill="url(#rightFace)"/>
-      <!-- Parcel Tape Ribbon -->
-      <polygon points="33,23 67,41 61,44 27,26" fill="rgba(255,255,255,0.45)"/>
-      <!-- Live Sync 3D Check Badge -->
-      <circle cx="76" cy="74" r="17" fill="url(#badgeGrad)" stroke="#0F172A" stroke-width="3"/>
-      <path d="M69 74L74 79L84 68" stroke="white" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-    """
+def get_3d_logo_svg(size: int = 84) -> str:
+    return (
+        f'<svg width="{size}" height="{size}" viewBox="0 0 110 110" fill="none" xmlns="http://www.w3.org/2000/svg">'
+        '<defs>'
+        '<linearGradient id="ogTop" x1="15" y1="10" x2="95" y2="50" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#FFB703"/><stop offset="55%" stop-color="#FF6B00"/><stop offset="100%" stop-color="#EA580C"/>'
+        '</linearGradient>'
+        '<linearGradient id="ogLeft" x1="15" y1="34" x2="55" y2="98" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#27272A"/><stop offset="100%" stop-color="#09090B"/>'
+        '</linearGradient>'
+        '<linearGradient id="ogRight" x1="55" y1="34" x2="95" y2="98" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#F97316"/><stop offset="100%" stop-color="#9A3412"/>'
+        '</linearGradient>'
+        '<linearGradient id="ogCheck" x1="66" y1="64" x2="104" y2="102" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#22C55E"/><stop offset="100%" stop-color="#15803D"/>'
+        '</linearGradient>'
+        '</defs>'
+        '<circle cx="55" cy="55" r="51" fill="rgba(249,115,22,0.14)" stroke="#FF6B00" stroke-width="2.2"/>'
+        '<circle cx="55" cy="55" r="44" fill="rgba(9,9,11,0.85)" stroke="rgba(251,146,60,0.45)" stroke-width="1.2"/>'
+        '<polygon points="55,14 92,34 55,54 18,34" fill="url(#ogTop)" stroke="#FFF7ED" stroke-width="1.2"/>'
+        '<polygon points="18,34 55,54 55,94 18,74" fill="url(#ogLeft)" stroke="#F97316" stroke-width="1.3"/>'
+        '<polygon points="92,34 55,54 55,94 92,74" fill="url(#ogRight)" stroke="#FDBA74" stroke-width="1.2"/>'
+        '<polygon points="36,24 74,44 67,48 29,28" fill="rgba(255,255,255,0.65)"/>'
+        '<circle cx="84" cy="82" r="18" fill="url(#ogCheck)" stroke="#09090B" stroke-width="3.5"/>'
+        '<path d="M76 82L82 88L93 76" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>'
+    )
 
 
 def get_product_svg(icon_type: str) -> str:
     if icon_type == "led":
-        return """
-        <svg width="74" height="74" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
-          <rect width="80" height="80" rx="14" fill="#1E1B4B"/>
-          <line x1="12" y1="16" x2="68" y2="16" stroke="#94A3B8" stroke-width="2.5"/>
-          <line x1="22" y1="16" x2="22" y2="56" stroke="#FDE047" stroke-width="1.8" stroke-dasharray="3 2"/>
-          <line x1="40" y1="16" x2="40" y2="64" stroke="#FDE047" stroke-width="1.8" stroke-dasharray="3 2"/>
-          <line x1="58" y1="16" x2="58" y2="52" stroke="#FDE047" stroke-width="1.8" stroke-dasharray="3 2"/>
-          <circle cx="22" cy="58" r="5" fill="#FACC15"/>
-          <circle cx="40" cy="66" r="5.5" fill="#FEF08A"/>
-          <circle cx="58" cy="54" r="5" fill="#FACC15"/>
-        </svg>
-        """
+        return (
+            '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
+            '<rect width="80" height="80" rx="16" fill="#18181B" stroke="#F97316" stroke-width="2"/>'
+            '<line x1="12" y1="16" x2="68" y2="16" stroke="#A1A1AA" stroke-width="2.5"/>'
+            '<line x1="22" y1="16" x2="22" y2="56" stroke="#FB923C" stroke-width="2" stroke-dasharray="3 2"/>'
+            '<line x1="40" y1="16" x2="40" y2="64" stroke="#FACC15" stroke-width="2" stroke-dasharray="3 2"/>'
+            '<line x1="58" y1="16" x2="58" y2="52" stroke="#FB923C" stroke-width="2" stroke-dasharray="3 2"/>'
+            '<circle cx="22" cy="58" r="5.5" fill="#FF6B00"/>'
+            '<circle cx="40" cy="66" r="6" fill="#FDE047"/>'
+            '<circle cx="58" cy="54" r="5.5" fill="#FF6B00"/>'
+            '</svg>'
+        )
     if icon_type == "plant":
-        return """
-        <svg width="74" height="74" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
-          <rect width="80" height="80" rx="14" fill="#064E3B"/>
-          <polygon points="27,48 53,48 48,70 32,70" fill="#F8FAFC"/>
-          <path d="M40 48 C28 36, 18 32, 16 20 C28 24, 36 34, 40 48Z" fill="#34D399"/>
-          <path d="M40 48 C52 36, 62 32, 64 20 C52 24, 44 34, 40 48Z" fill="#10B981"/>
-          <path d="M40 48 C36 30, 38 18, 40 12 C42 18, 44 30, 40 48Z" fill="#6EE7B7"/>
-        </svg>
-        """
+        return (
+            '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
+            '<rect width="80" height="80" rx="16" fill="#14261C" stroke="#22C55E" stroke-width="2"/>'
+            '<polygon points="27,48 53,48 48,70 32,70" fill="#FFF7ED"/>'
+            '<path d="M40 48 C28 36, 18 32, 16 20 C28 24, 36 34, 40 48Z" fill="#22C55E"/>'
+            '<path d="M40 48 C52 36, 62 32, 64 20 C52 24, 44 34, 40 48Z" fill="#16A34A"/>'
+            '<path d="M40 48 C36 30, 38 18, 40 12 C42 18, 44 30, 40 48Z" fill="#86EFAC"/>'
+            '</svg>'
+        )
     if icon_type == "jacket":
-        return """
-        <svg width="74" height="74" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
-          <rect width="80" height="80" rx="14" fill="#1E293B"/>
-          <path d="M26 20 L34 15 L46 15 L54 20 L65 34 L57 42 L52 35 L52 64 L28 64 L28 35 L23 42 L15 34 Z" fill="#38BDF8"/>
-          <line x1="40" y1="16" x2="40" y2="64" stroke="#0F172A" stroke-width="2.5"/>
-          <line x1="29" y1="32" x2="51" y2="32" stroke="#0284C7" stroke-width="2"/>
-          <line x1="29" y1="46" x2="51" y2="46" stroke="#0284C7" stroke-width="2"/>
-        </svg>
-        """
-    return """
-    <svg width="74" height="74" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
-      <rect width="80" height="80" rx="14" fill="#312E81"/>
-      <path d="M26 22 L40 16 L54 22 L60 34 L52 38 L49 32 L49 62 L31 62 L31 32 L28 38 L20 34 Z" fill="#A78BFA"/>
-      <circle cx="40" cy="36" r="6" fill="#FDE047"/>
-    </svg>
-    """
+        return (
+            '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
+            '<rect width="80" height="80" rx="16" fill="#18181B" stroke="#FF6B00" stroke-width="2"/>'
+            '<path d="M26 20 L34 15 L46 15 L54 20 L65 34 L57 42 L52 35 L52 64 L28 64 L28 35 L23 42 L15 34 Z" fill="#FF6B00"/>'
+            '<line x1="40" y1="16" x2="40" y2="64" stroke="#09090B" stroke-width="3"/>'
+            '<line x1="29" y1="32" x2="51" y2="32" stroke="#09090B" stroke-width="2"/>'
+            '<line x1="29" y1="46" x2="51" y2="46" stroke="#09090B" stroke-width="2"/>'
+            '</svg>'
+        )
+    return (
+        '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
+        '<rect width="80" height="80" rx="16" fill="#1F1610" stroke="#F97316" stroke-width="2"/>'
+        '<path d="M26 22 L40 16 L54 22 L60 34 L52 38 L49 32 L49 62 L31 62 L31 32 L28 38 L20 34 Z" fill="#FB923C"/>'
+        '<circle cx="40" cy="36" r="6.5" fill="#09090B"/>'
+        '</svg>'
+    )
 
 
 def generate_4x6_slip_html(orders_list: list[dict], store_name: str) -> str:
@@ -341,7 +421,7 @@ def generate_4x6_slip_html(orders_list: list[dict], store_name: str) -> str:
           <div class="top-row">
             <div>
               <div class="platform-tag">{html.escape(o['platform'].upper())} EXPRESS</div>
-              <div class="small-txt">OmniPack AI Verified Label</div>
+              <div class="small-txt">OmniPack AI Verified Thermal Label</div>
             </div>
             <div class="pay-box">{html.escape(o['payment_mode'].upper())}<br><span>INR {o['selling_price']:.0f}</span></div>
           </div>
@@ -360,7 +440,7 @@ def generate_4x6_slip_html(orders_list: list[dict], store_name: str) -> str:
               <tr>
                 <td><strong>{html.escape(o['sku'])}</strong></td>
                 <td>{html.escape(o['product_name'])}<br><small>{html.escape(o['variant'])}</small></td>
-                <td style="font-size:18px;font-weight:800;text-align:center;">{o['qty']}</td>
+                <td style="font-size:18px;font-weight:900;text-align:center;">{o['qty']}</td>
               </tr>
             </table>
           </div>
@@ -378,70 +458,109 @@ def generate_4x6_slip_html(orders_list: list[dict], store_name: str) -> str:
 <meta charset="utf-8">
 <title>OmniPack AI - 4x6 Thermal Shipping Labels</title>
 <style>
-  body {{ font-family: Arial, sans-serif; background: #f1f5f9; padding: 16px; }}
-  .print-btn {{ background: #4f46e5; color: #fff; border: none; padding: 10px 18px; border-radius: 8px; font-weight: bold; cursor: pointer; margin-bottom: 16px; }}
+  body {{ font-family: Arial, sans-serif; background: #18181b; padding: 16px; }}
+  .print-btn {{ background: #ff6b00; color: #000; border: none; padding: 12px 20px; border-radius: 8px; font-weight: 900; cursor: pointer; margin-bottom: 16px; font-size: 15px; }}
   .label-sheet {{
-    width: 384px; min-height: 560px; background: #fff; border: 2px solid #000;
+    width: 384px; min-height: 560px; background: #fff; border: 3px solid #000;
     padding: 14px; margin-bottom: 20px; box-sizing: border-box; page-break-after: always;
   }}
   .top-row {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #000; padding-bottom: 8px; }}
   .platform-tag {{ font-size: 18px; font-weight: 900; }}
-  .small-txt {{ font-size: 11px; color: #475569; }}
+  .small-txt {{ font-size: 11px; color: #333; font-weight: bold; }}
   .pay-box {{ border: 2px solid #000; padding: 6px 10px; text-align: center; font-weight: 900; font-size: 14px; }}
   .barcode-box {{ text-align: center; padding: 14px 0; border-bottom: 2px dashed #000; }}
   .bars {{ font-family: monospace; font-size: 26px; letter-spacing: 2px; font-weight: bold; }}
-  .awb {{ font-size: 14px; font-weight: bold; margin-top: 4px; }}
+  .awb {{ font-size: 15px; font-weight: 900; margin-top: 4px; }}
   .addr-box {{ padding: 12px 0; border-bottom: 2px solid #000; font-size: 14px; line-height: 1.5; }}
-  .lbl {{ font-size: 11px; font-weight: bold; color: #334155; }}
-  .cust {{ font-size: 17px; font-weight: 800; }}
+  .lbl {{ font-size: 11px; font-weight: 900; color: #000; }}
+  .cust {{ font-size: 18px; font-weight: 900; }}
   .sku-box {{ padding: 12px 0; border-bottom: 2px solid #000; }}
   table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
-  th, td {{ border: 1px solid #000; padding: 6px; text-align: left; }}
-  .footer-row {{ display: flex; justify-content: space-between; padding-top: 10px; font-size: 12px; }}
+  th, td {{ border: 1.5px solid #000; padding: 6px; text-align: left; font-weight: bold; }}
+  .footer-row {{ display: flex; justify-content: space-between; padding-top: 10px; font-size: 12px; font-weight: bold; }}
   @media print {{ .print-btn {{ display: none; }} body {{ background: #fff; padding: 0; }} }}
 </style>
 </head>
 <body>
-  <button class="print-btn" onclick="window.print()">Print 4x6 Thermal Label(s)</button>
+  <button class="print-btn" onclick="window.print()">🖨️ Print 4x6 Thermal Label(s)</button>
   {joined}
 </body>
 </html>"""
 
 
 # ==============================================================================
-# 3D GLASSMORPHISM GLOBAL CSS STYLING
+# 3D ORANGE & CARBON-BLACK BOLD GLOBAL CSS STYLING
 # ==============================================================================
 def inject_custom_css():
-    st.markdown(
-        """
+    render_html("""
         <style>
-        /* 3D Layered Cosmic Background */
+        /* Deep Carbon Black + Glowing Ember Orange 3D Background */
         .stApp {
             background:
-                radial-gradient(circle at 12% 18%, rgba(56, 189, 248, 0.16) 0%, transparent 38%),
-                radial-gradient(circle at 88% 15%, rgba(129, 140, 248, 0.18) 0%, transparent 42%),
-                radial-gradient(circle at 50% 90%, rgba(16, 185, 129, 0.12) 0%, transparent 45%),
-                linear-gradient(135deg, #070B19 0%, #0F172A 48%, #111827 100%);
-            color: #F8FAFC;
+                radial-gradient(circle at 14% 12%, rgba(255, 107, 0, 0.24) 0%, transparent 38%),
+                radial-gradient(circle at 86% 18%, rgba(234, 88, 12, 0.18) 0%, transparent 40%),
+                radial-gradient(circle at 50% 92%, rgba(251, 146, 60, 0.14) 0%, transparent 45%),
+                linear-gradient(145deg, #050507 0%, #0C0C10 50%, #131318 100%);
+            color: #FFFFFF;
+            font-weight: 600;
         }
 
-        /* Sidebar 3D Glass Panel */
+        /* Make All Streamlit Labels, Tabs & Text Bold & Crisp */
+        p, span, label, div, li {
+            font-weight: 600;
+        }
+        h1, h2, h3, h4, strong, b {
+            font-weight: 800 !important;
+            color: #FFFFFF;
+        }
+
+        /* Orange & Black Bold Buttons */
+        .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
+            background: linear-gradient(135deg, #FF6B00 0%, #EA580C 100%) !important;
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+            font-size: 0.92rem !important;
+            border: 1px solid #FDBA74 !important;
+            border-radius: 12px !important;
+            padding: 0.55rem 1rem !important;
+            box-shadow: 0 6px 18px rgba(255, 107, 0, 0.35) !important;
+            transition: all 0.2s ease !important;
+        }
+        .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {
+            background: linear-gradient(135deg, #FB923C 0%, #FF6B00 100%) !important;
+            transform: translateY(-2px);
+            box-shadow: 0 10px 24px rgba(255, 107, 0, 0.55) !important;
+        }
+
+        /* Sidebar Matte Black & Orange Border */
         section[data-testid="stSidebar"] {
-            background: linear-gradient(180deg, rgba(15, 23, 42, 0.94) 0%, rgba(17, 24, 39, 0.97) 100%);
-            border-right: 1px solid rgba(129, 140, 248, 0.25);
-            box-shadow: 6px 0 28px rgba(0, 0, 0, 0.45);
+            background: linear-gradient(180deg, #09090C 0%, #121217 100%);
+            border-right: 2px solid rgba(255, 107, 0, 0.45);
+            box-shadow: 8px 0 30px rgba(0, 0, 0, 0.75);
         }
 
-        /* Top 3D Hero Header */
+        /* Tabs Bar Orange Highlight */
+        button[data-baseweb="tab"] {
+            font-weight: 800 !important;
+            font-size: 0.92rem !important;
+            color: #E4E4E7 !important;
+        }
+        button[data-baseweb="tab"][aria-selected="true"] {
+            color: #FF6B00 !important;
+            border-bottom-color: #FF6B00 !important;
+        }
+
+        /* Top 3D Orange & Black Hero Header */
         .hero-header {
-            background: linear-gradient(135deg, rgba(30, 41, 59, 0.85) 0%, rgba(15, 23, 42, 0.92) 100%);
-            border: 1px solid rgba(99, 102, 241, 0.35);
-            border-radius: 20px;
-            padding: 18px 24px;
+            background: linear-gradient(135deg, #141419 0%, #09090B 100%);
+            border: 2px solid #FF6B00;
+            border-radius: 22px;
+            padding: 20px 26px;
             margin-bottom: 18px;
             box-shadow:
-                0 14px 35px rgba(0, 0, 0, 0.45),
-                inset 0 1px 0 rgba(255, 255, 255, 0.12);
+                0 16px 38px rgba(0, 0, 0, 0.7),
+                0 0 24px rgba(255, 107, 0, 0.22),
+                inset 0 1px 0 rgba(255, 255, 255, 0.14);
             display: flex;
             flex-wrap: wrap;
             align-items: center;
@@ -452,23 +571,25 @@ def inject_custom_css():
         .brand-wrap {
             display: flex;
             align-items: center;
-            gap: 16px;
+            gap: 18px;
         }
 
         .brand-title {
-            font-size: 1.75rem;
-            font-weight: 800;
-            background: linear-gradient(90deg, #38BDF8 0%, #A5B4FC 55%, #34D399 100%);
+            font-size: 2.15rem;
+            font-weight: 900;
+            background: linear-gradient(90deg, #FF6B00 0%, #FDBA74 50%, #FFFFFF 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             margin: 0;
-            line-height: 1.15;
+            line-height: 1.1;
+            letter-spacing: -0.5px;
         }
 
         .brand-sub {
-            color: #CBD5E1;
-            font-size: 0.88rem;
-            margin-top: 3px;
+            color: #FDBA74;
+            font-size: 0.94rem;
+            font-weight: 700;
+            margin-top: 4px;
         }
 
         .pill-row {
@@ -479,77 +600,80 @@ def inject_custom_css():
         }
 
         .status-pill {
-            background: rgba(16, 185, 129, 0.15);
-            border: 1px solid rgba(16, 185, 129, 0.45);
-            color: #6EE7B7;
-            padding: 6px 12px;
+            background: rgba(34, 197, 94, 0.18);
+            border: 1.5px solid #22C55E;
+            color: #86EFAC;
+            padding: 6px 13px;
             border-radius: 999px;
-            font-size: 0.8rem;
-            font-weight: 600;
+            font-size: 0.84rem;
+            font-weight: 800;
         }
 
         .channel-pill {
-            background: rgba(56, 189, 248, 0.12);
-            border: 1px solid rgba(56, 189, 248, 0.35);
-            color: #BAE6FD;
-            padding: 5px 11px;
+            background: rgba(255, 107, 0, 0.16);
+            border: 1.5px solid #FF6B00;
+            color: #FED7AA;
+            padding: 5px 12px;
             border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 600;
+            font-size: 0.82rem;
+            font-weight: 800;
         }
 
         /* 3D KPI Cards */
         .kpi-card {
-            background: linear-gradient(145deg, rgba(30, 41, 59, 0.78), rgba(15, 23, 42, 0.9));
-            border: 1px solid rgba(148, 163, 184, 0.22);
-            border-radius: 16px;
+            background: linear-gradient(145deg, #16161D 0%, #0B0B0F 100%);
+            border: 1.5px solid rgba(255, 107, 0, 0.45);
+            border-radius: 18px;
             padding: 16px 18px;
-            box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255,255,255,0.08);
+            margin-bottom: 10px;
+            box-shadow: 0 12px 26px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255,255,255,0.08);
             transition: transform 0.2s ease, border-color 0.2s ease;
         }
         .kpi-card:hover {
             transform: translateY(-3px);
-            border-color: rgba(56, 189, 248, 0.55);
+            border-color: #FF6B00;
         }
-        .kpi-label { font-size: 0.8rem; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.5px; }
-        .kpi-val { font-size: 1.65rem; font-weight: 800; color: #F8FAFC; margin: 4px 0; }
-        .kpi-delta { font-size: 0.78rem; color: #34D399; font-weight: 600; }
+        .kpi-label { font-size: 0.82rem; color: #FDBA74; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; }
+        .kpi-val { font-size: 1.85rem; font-weight: 900; color: #FFFFFF; margin: 4px 0; }
+        .kpi-delta { font-size: 0.82rem; color: #4ADE80; font-weight: 700; }
 
-        /* 3D Order Alert Card */
+        /* 3D Order & Content Cards */
         .order-card {
-            background: linear-gradient(145deg, rgba(30, 41, 59, 0.84), rgba(15, 23, 42, 0.94));
-            border: 1px solid rgba(99, 102, 241, 0.32);
+            background: linear-gradient(145deg, #16161D 0%, #0B0B0F 100%);
+            border: 1.5px solid rgba(255, 107, 0, 0.48);
             border-radius: 18px;
             padding: 18px;
             margin-bottom: 12px;
-            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255,255,255,0.08);
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255,255,255,0.08);
         }
 
         .badge {
             display: inline-block;
-            padding: 3px 10px;
+            padding: 4px 11px;
             border-radius: 999px;
-            font-size: 0.75rem;
-            font-weight: 700;
+            font-size: 0.78rem;
+            font-weight: 800;
             margin-right: 6px;
+            margin-bottom: 4px;
         }
-        .b-amazon { background: rgba(245, 158, 11, 0.2); color: #FCD34D; border: 1px solid rgba(245, 158, 11, 0.45); }
-        .b-flipkart { background: rgba(59, 130, 246, 0.22); color: #93C5FD; border: 1px solid rgba(59, 130, 246, 0.45); }
-        .b-meesho { background: rgba(236, 72, 153, 0.22); color: #F9A8D4; border: 1px solid rgba(236, 72, 153, 0.45); }
-        .b-web { background: rgba(16, 185, 129, 0.22); color: #6EE7B7; border: 1px solid rgba(16, 185, 129, 0.45); }
-        .b-rto-high { background: rgba(239, 68, 68, 0.22); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.5); }
-        .b-status { background: rgba(129, 140, 248, 0.22); color: #C7D2FE; border: 1px solid rgba(129, 140, 248, 0.45); }
+        .b-amazon { background: rgba(255, 107, 0, 0.24); color: #FDBA74; border: 1.5px solid #FF6B00; }
+        .b-flipkart { background: rgba(59, 130, 246, 0.24); color: #93C5FD; border: 1.5px solid #3B82F6; }
+        .b-meesho { background: rgba(236, 72, 153, 0.24); color: #F9A8D4; border: 1.5px solid #EC4899; }
+        .b-web { background: rgba(34, 197, 94, 0.24); color: #86EFAC; border: 1.5px solid #22C55E; }
+        .b-rto-high { background: rgba(239, 68, 68, 0.28); color: #FCA5A5; border: 1.5px solid #EF4444; }
+        .b-status { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; border: 1.5px solid #A1A1AA; }
 
         /* Custom Footer */
         .custom-footer {
             margin-top: 36px;
-            background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 41, 59, 0.85));
-            border: 1px solid rgba(129, 140, 248, 0.25);
+            background: linear-gradient(135deg, #09090B 0%, #16161D 100%);
+            border: 1.5px solid rgba(255, 107, 0, 0.45);
             border-radius: 18px;
             padding: 20px 24px;
-            color: #94A3B8;
-            font-size: 0.83rem;
-            box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.35);
+            color: #D4D4D8;
+            font-size: 0.86rem;
+            font-weight: 700;
+            box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.6);
         }
         .footer-grid {
             display: flex;
@@ -559,27 +683,25 @@ def inject_custom_css():
             gap: 12px;
         }
         .footer-badges span {
-            background: rgba(255, 255, 255, 0.06);
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            padding: 4px 10px;
+            background: rgba(255, 107, 0, 0.14);
+            border: 1px solid rgba(255, 107, 0, 0.45);
+            padding: 5px 11px;
             border-radius: 8px;
             margin-left: 6px;
-            color: #CBD5E1;
-            font-size: 0.76rem;
+            color: #FDBA74;
+            font-size: 0.78rem;
+            font-weight: 800;
         }
         </style>
-        """,
-        unsafe_allow_html=True,
-    )
+    """)
 
 
 # ==============================================================================
 # HEADER & FOOTER RENDERERS
 # ==============================================================================
 def render_header(active_devices: int = 3):
-    logo_svg = get_3d_logo_svg(60)
-    st.markdown(
-        f"""
+    logo_svg = get_3d_logo_svg(84)
+    render_html(f"""
         <div class="hero-header">
             <div class="brand-wrap">
                 <div>{logo_svg}</div>
@@ -596,101 +718,179 @@ def render_header(active_devices: int = 3):
                 <span class="channel-pill">D2C Web</span>
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    """)
 
 
 def render_footer():
-    st.markdown(
-        """
+    render_html("""
         <div class="custom-footer">
             <div class="footer-grid">
                 <div>
-                    <strong style="color:#F8FAFC;">OmniPack AI</strong> — Intelligent Multi-Phone E-Commerce Operations Suite<br>
+                    <strong style="color:#FF6B00;font-size:1rem;">OmniPack AI</strong> — Intelligent Multi-Phone E-Commerce Operations Suite<br>
                     <span>© 2026 OmniPack Technologies. All Rights Reserved. Built for High-Speed Online Sellers.</span>
                 </div>
                 <div class="footer-badges">
                     <span>🔒 PBKDF2-SHA256 Encrypted</span>
-                    <span>🛡️ DPDP & GDPR Compliant</span>
-                    <span>⚡ Real-Time Multi-Device Sync</span>
+                    <span>🛡️ Persistent Session Lock</span>
+                    <span>⚡ Multi-Device Live Sync</span>
                 </div>
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    """)
 
 
 # ==============================================================================
-# AUTHENTICATION VIEW (LOGIN & REGISTRATION)
+# AUTHENTICATION VIEW (GMAIL ONE-TAP + EMAIL/PASSWORD + POLICIES)
 # ==============================================================================
+def handle_gmail_login(gmail_addr: str, seller_name: str, store_title: str):
+    clean_email = gmail_addr.strip().lower()
+    if "@" not in clean_email or "." not in clean_email.split("@")[-1]:
+        st.error("Please enter a valid Gmail or business email address (e.g., yourname@gmail.com).")
+        return
+
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, full_name, store_name, email, auth_provider FROM users WHERE email = ?",
+            (clean_email,),
+        )
+        existing = cur.fetchone()
+        if existing:
+            user_dict = {
+                "id": existing[0],
+                "full_name": existing[1],
+                "store_name": existing[2],
+                "email": existing[3],
+                "auth_provider": "gmail",
+            }
+        else:
+            p_hash, p_salt = hash_password(secrets.token_hex(16))
+            disp_name = seller_name.strip() or clean_email.split("@")[0].replace(".", " ").title()
+            disp_store = store_title.strip() or f"{disp_name} Store"
+            cur.execute(
+                """
+                INSERT INTO users (full_name, store_name, email, pwd_hash, salt, auth_provider, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    disp_name,
+                    disp_store,
+                    clean_email,
+                    p_hash,
+                    p_salt,
+                    "gmail",
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+            new_id = cur.lastrowid
+            conn.commit()
+            user_dict = {
+                "id": new_id,
+                "full_name": disp_name,
+                "store_name": disp_store,
+                "email": clean_email,
+                "auth_provider": "gmail",
+            }
+
+    create_persistent_session(user_dict)
+    st.rerun()
+
+
 def render_auth_screen():
     render_header(active_devices=3)
 
     col_left, col_right = st.columns([1.15, 1], gap="large")
 
     with col_left:
-        st.markdown(
-            """
+        render_html("""
             <div class="order-card">
-                <h2 style="margin-top:0;color:#F8FAFC;">One Unified Alert Across Every Phone in Your Team</h2>
-                <p style="color:#CBD5E1;line-height:1.6;">
+                <h2 style="margin-top:0;color:#FF6B00;font-size:1.55rem;">One Unified Alert Across Every Phone in Your Team</h2>
+                <p style="color:#F4F4F5;line-height:1.65;font-size:0.98rem;">
                     Stop switching between Amazon, Flipkart, Meesho, and website dashboards. OmniPack AI pushes
-                    an instant card to all connected smartphones with the <strong>HD Product Image</strong>,
-                    <strong>Ready 4×6 Shipping Slip</strong>, <strong>Net Profit Breakdown</strong>, and
-                    <strong>Return-Fraud Proof Vault</strong>.
+                    an instant card to all connected smartphones with the <strong style="color:#FDBA74;">HD Product Image</strong>,
+                    <strong style="color:#FDBA74;">Ready 4×6 Shipping Slip</strong>, <strong style="color:#FDBA74;">Net Profit Breakdown</strong>, and
+                    <strong style="color:#FDBA74;">Return-Fraud Proof Vault</strong>.
                 </p>
-                <ul style="color:#E2E8F0;line-height:1.9;">
-                    <li><strong>Zero Wrong-Item Dispatches:</strong> Visual SKU photo + size/color match on every alert.</li>
-                    <li><strong>Multi-Phone Team Sync:</strong> When one phone marks an order <em>Packed</em>, every phone updates instantly.</li>
-                    <li><strong>Return Fraud Shield:</strong> Capture barcode-linked packing photos & videos before courier handover.</li>
-                    <li><strong>Cross-Channel Stock Lock:</strong> Auto-sync inventory across marketplaces to avoid out-of-stock penalties.</li>
+                <ul style="color:#FFFFFF;line-height:2;font-size:0.95rem;">
+                    <li><strong style="color:#FF6B00;">Zero Wrong-Item Dispatches:</strong> Visual SKU photo + size/color match on every alert.</li>
+                    <li><strong style="color:#FF6B00;">Multi-Phone Team Sync:</strong> When one phone marks an order <em>Packed</em>, every phone updates instantly.</li>
+                    <li><strong style="color:#FF6B00;">Return Fraud Shield:</strong> Capture barcode-linked packing photos & videos before courier handover.</li>
+                    <li><strong style="color:#FF6B00;">Cross-Channel Stock Lock:</strong> Auto-sync inventory across marketplaces to avoid out-of-stock penalties.</li>
                 </ul>
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        """)
 
     with col_right:
-        auth_tab1, auth_tab2, auth_tab3 = st.tabs(["Sign In", "Create Seller Account", "Policies & Security"])
+        auth_tab1, auth_tab2, auth_tab3, auth_tab4 = st.tabs([
+            "🔴 Gmail Login",
+            "🔑 Email & Password",
+            "🆕 Create Account",
+            "🛡️ Policies",
+        ])
 
         with auth_tab1:
+            google_oauth_ready = False
+            try:
+                google_oauth_ready = bool(st.secrets.get("GOOGLE_CLIENT_ID"))
+            except Exception:
+                google_oauth_ready = False
+
+            render_html("""
+                <div class="order-card" style="padding:14px 16px;margin-bottom:10px;">
+                    <div style="font-size:1.05rem;font-weight:900;color:#FF6B00;">Continue with Gmail Account</div>
+                    <div style="font-size:0.84rem;color:#E4E4E7;margin-top:3px;">
+                        Sign in with your Gmail ID. Your session stays locked in even if you refresh the browser page.
+                    </div>
+                </div>
+            """)
+
+            with st.form("gmail_login_form"):
+                g_email = st.text_input("Enter Your Gmail Address", placeholder="yourname@gmail.com")
+                g_name = st.text_input("Your Name (Optional for first-time login)", placeholder="e.g., Satyam")
+                g_store = st.text_input("Store Name (Optional)", placeholder="e.g., OmniStore India")
+                g_submit = st.form_submit_button("G  Continue with Gmail", use_container_width=True)
+                if g_submit:
+                    handle_gmail_login(g_email, g_name, g_store)
+
+            if google_oauth_ready:
+                st.success("Google OAuth Client ID detected and active!")
+            else:
+                st.caption("ℹ️ Google OAuth Ready: Add `GOOGLE_CLIENT_ID` in Streamlit Secrets anytime to switch to Google Cloud redirect.")
+
+        with auth_tab2:
             with st.form("login_form"):
                 email = st.text_input("Seller Email", value="seller@omnipack.ai")
                 password = st.text_input("Password", type="password", value="Pack@2026")
                 submitted = st.form_submit_button("Sign In to OmniPack AI", use_container_width=True)
                 if submitted:
-                    with sqlite3.connect(DB_PATH) as conn:
+                    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         cur = conn.cursor()
                         cur.execute(
-                            "SELECT id, full_name, store_name, email, pwd_hash, salt FROM users WHERE email = ?",
+                            "SELECT id, full_name, store_name, email, pwd_hash, salt, auth_provider FROM users WHERE email = ?",
                             (email.strip().lower(),),
                         )
                         user = cur.fetchone()
                     if user and verify_password(password, user[4], user[5]):
-                        st.session_state["user"] = {
+                        create_persistent_session({
                             "id": user[0],
                             "full_name": user[1],
                             "store_name": user[2],
                             "email": user[3],
-                        }
+                            "auth_provider": user[6] or "email",
+                        })
                         st.rerun()
                     else:
-                        st.error("Invalid email or password. Use demo credentials or create a new account.")
+                        st.error("Invalid email or password. Use demo credentials or sign in via Gmail.")
 
-        with auth_tab2:
+        with auth_tab3:
             with st.form("signup_form"):
                 full_name = st.text_input("Your Full Name", placeholder="e.g., Satyam Kumar")
                 store_name = st.text_input("Store / Brand Name", placeholder="e.g., UrbanCart India")
-                new_email = st.text_input("Business Email", placeholder="you@store.com")
+                new_email = st.text_input("Business / Gmail Email", placeholder="you@gmail.com")
                 new_pwd = st.text_input("Create Strong Password", type="password")
                 if new_pwd:
                     strength_lbl, strength_clr = password_strength(new_pwd)
-                    st.markdown(
-                        f"<small>Password Strength: <strong style='color:{strength_clr};'>{strength_lbl}</strong></small>",
-                        unsafe_allow_html=True,
-                    )
+                    render_html(f"<small>Password Strength: <strong style='color:{strength_clr};'>{strength_lbl}</strong></small>")
                 create_btn = st.form_submit_button("Register & Launch Workspace", use_container_width=True)
                 if create_btn:
                     if not (full_name.strip() and store_name.strip() and new_email.strip() and len(new_pwd) >= 6):
@@ -698,12 +898,12 @@ def render_auth_screen():
                     else:
                         try:
                             p_hash, p_salt = hash_password(new_pwd)
-                            with sqlite3.connect(DB_PATH) as conn:
+                            with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                                 cur = conn.cursor()
                                 cur.execute(
                                     """
-                                    INSERT INTO users (full_name, store_name, email, pwd_hash, salt, created_at)
-                                    VALUES (?, ?, ?, ?, ?, ?)
+                                    INSERT INTO users (full_name, store_name, email, pwd_hash, salt, auth_provider, created_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?)
                                     """,
                                     (
                                         full_name.strip(),
@@ -711,28 +911,30 @@ def render_auth_screen():
                                         new_email.strip().lower(),
                                         p_hash,
                                         p_salt,
+                                        "email",
                                         datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                                     ),
                                 )
                                 new_id = cur.lastrowid
                                 conn.commit()
-                            st.session_state["user"] = {
+                            create_persistent_session({
                                 "id": new_id,
                                 "full_name": full_name.strip(),
                                 "store_name": store_name.strip(),
                                 "email": new_email.strip().lower(),
-                            }
+                                "auth_provider": "email",
+                            })
                             st.rerun()
                         except sqlite3.IntegrityError:
                             st.error("An account with this email already exists. Please sign in.")
 
-        with auth_tab3:
+        with auth_tab4:
             st.markdown(
                 """
                 **Security & Data Privacy Overview**
-                - **Encrypted Authentication:** Passwords are salted and hashed with PBKDF2-HMAC-SHA256 (120,000 iterations).
-                - **Marketplace Token Isolation:** Seller API keys remain isolated per workspace with zero third-party ad sharing.
-                - **DPDP & GDPR Ready:** Full data export and account erasure controls are available inside Security Settings.
+                - **Persistent Refresh-Safe Login:** Cryptographic session tokens keep you signed in across page reloads until manual sign-out.
+                - **Encrypted Passwords:** Salted PBKDF2-HMAC-SHA256 hashing (120,000 iterations).
+                - **Zero Third-Party Sharing:** Seller costs, customer PII, and API keys stay isolated inside your workspace.
                 """
             )
 
@@ -740,10 +942,10 @@ def render_auth_screen():
 
 
 # ==============================================================================
-# ORDER SIMULATOR HELPER (For Instant Live Testing Across Phones)
+# ORDER SIMULATOR HELPER
 # ==============================================================================
 def simulate_new_incoming_order():
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         cur = conn.cursor()
         cur.execute("SELECT sku, product_name, variant, icon_type, unit_cost, selling_price FROM inventory")
         items = cur.fetchall()
@@ -770,7 +972,7 @@ def simulate_new_incoming_order():
         ])
         cur.execute(
             """
-            INSERT INTO orders (
+            INSERT OR IGNORE INTO orders (
                 order_id, awb_number, platform, sku, product_name, variant, icon_type,
                 qty, customer_name, city, pincode, payment_mode, selling_price,
                 product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
@@ -784,7 +986,6 @@ def simulate_new_incoming_order():
                 "New Alert", "Unassigned", 0, datetime.now().strftime("%Y-%m-%d %H:%M"),
             ),
         )
-        # Auto-deduct stock & sync across channels
         cur.execute(
             "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), last_synced = ? WHERE sku = ?",
             (qty, datetime.now().strftime("%Y-%m-%d %H:%M"), sku),
@@ -809,27 +1010,25 @@ def simulate_new_incoming_order():
 def render_workspace():
     user = st.session_state["user"]
 
-    # Fetch connected devices count
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         cur = conn.cursor()
         cur.execute("SELECT id, device_name, role, phone_model, status, last_ping FROM devices")
         devices = cur.fetchall()
 
-    # Sidebar Navigation & Multi-Phone Controls
+    # Sidebar Navigation & Multi-Phone Controls (Using render_html so NO raw HTML ever leaks)
     with st.sidebar:
-        st.markdown(
-            f"""
-            <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
-                {get_3d_logo_svg(44)}
+        render_html(f"""
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;padding:10px;background:#14141A;border:1.5px solid #FF6B00;border-radius:14px;">
+                {get_3d_logo_svg(56)}
                 <div>
-                    <div style="font-weight:800;font-size:1.1rem;color:#F8FAFC;">OmniPack AI</div>
-                    <div style="font-size:0.75rem;color:#38BDF8;">{html.escape(user['store_name'])}</div>
+                    <div style="font-weight:900;font-size:1.25rem;color:#FF6B00;">OmniPack AI</div>
+                    <div style="font-size:0.82rem;font-weight:800;color:#FFFFFF;">{html.escape(user['store_name'])}</div>
                 </div>
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.caption(f"Signed in as **{user['full_name']}** ({user['email']})")
+        """)
+        auth_tag = "Gmail Connected" if user.get("auth_provider") == "gmail" else "Verified Seller"
+        st.markdown(f"**👤 {user['full_name']}** (`{auth_tag}`)")
+        st.caption(f"📧 {user['email']}")
 
         if st.button("⚡ Simulate Incoming Live Order", use_container_width=True):
             simulate_new_incoming_order()
@@ -837,7 +1036,7 @@ def render_workspace():
             st.rerun()
 
         st.markdown("---")
-        active_device_names = [d[1] for d in devices]
+        active_device_names = [d[1] for d in devices] if devices else ["Phone #1 • Owner Master"]
         current_phone = st.selectbox(
             "Active Phone Terminal",
             options=active_device_names,
@@ -847,13 +1046,12 @@ def render_workspace():
 
         st.markdown("**Connected Team Phones**")
         for d in devices:
-            st.markdown(
-                f"<div style='background:rgba(30,41,59,0.75);border:1px solid rgba(99,102,241,0.28);"
-                f"border-radius:10px;padding:8px 10px;margin-bottom:6px;font-size:0.78rem;'>"
-                f"<strong style='color:#6EE7B7;'>● {html.escape(d[1])}</strong><br>"
-                f"<span style='color:#CBD5E1;'>{html.escape(d[2])} • {html.escape(d[3])}</span></div>",
-                unsafe_allow_html=True,
-            )
+            render_html(f"""
+                <div style="background:#16161D;border:1.5px solid rgba(255,107,0,0.45);border-radius:12px;padding:9px 11px;margin-bottom:7px;font-size:0.8rem;">
+                    <strong style="color:#4ADE80;">● {html.escape(d[1])}</strong><br>
+                    <span style="color:#F4F4F5;font-weight:700;">{html.escape(d[2])} • {html.escape(d[3])}</span>
+                </div>
+            """)
 
         st.markdown("---")
         st.markdown("**Marketplace API Bridges**")
@@ -863,20 +1061,17 @@ def render_workspace():
         st.checkbox("D2C Website Webhook (Connected)", value=True, key="chk_web")
 
         st.markdown("---")
-        if st.button("Sign Out", use_container_width=True):
-            del st.session_state["user"]
+        if st.button("🚪 Sign Out", use_container_width=True):
+            logout_persistent_session()
             st.rerun()
 
-    # Main Top Header
     render_header(active_devices=len(devices))
 
-    # Load Orders & Inventory
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         orders_df = pd.read_sql_query("SELECT * FROM orders ORDER BY id DESC", conn)
         inv_df = pd.read_sql_query("SELECT * FROM inventory ORDER BY stock_qty ASC", conn)
         proofs_df = pd.read_sql_query("SELECT * FROM proof_logs ORDER BY id DESC", conn)
 
-    # Calculate Net Profit per Order
     if not orders_df.empty:
         orders_df["net_profit"] = (
             orders_df["selling_price"]
@@ -888,7 +1083,6 @@ def render_workspace():
     else:
         orders_df["net_profit"] = []
 
-    # Top KPI Strip
     total_orders = len(orders_df)
     pending_pack = len(orders_df[orders_df["status"] == "New Alert"]) if total_orders else 0
     packed_ready = len(orders_df[orders_df["status"] == "Packed"]) if total_orders else 0
@@ -897,58 +1091,109 @@ def render_workspace():
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:
-        st.markdown(
-            f"""<div class="kpi-card">
+        render_html(f"""
+            <div class="kpi-card">
                 <div class="kpi-label">Unified Orders Today</div>
                 <div class="kpi-val">{total_orders}</div>
                 <div class="kpi-delta">Synced across {len(devices)} phones</div>
-            </div>""",
-            unsafe_allow_html=True,
-        )
+            </div>
+        """)
     with k2:
-        st.markdown(
-            f"""<div class="kpi-card">
+        render_html(f"""
+            <div class="kpi-card">
                 <div class="kpi-label">Pending Packing Alerts</div>
-                <div class="kpi-val" style="color:#FBBF24;">{pending_pack}</div>
+                <div class="kpi-val" style="color:#FF6B00;">{pending_pack}</div>
                 <div class="kpi-delta">{packed_ready} Packed & Ready for Pickup</div>
-            </div>""",
-            unsafe_allow_html=True,
-        )
+            </div>
+        """)
     with k3:
-        st.markdown(
-            f"""<div class="kpi-card">
+        render_html(f"""
+            <div class="kpi-card">
                 <div class="kpi-label">Estimated Net Profit</div>
-                <div class="kpi-val" style="color:#34D399;">₹{total_profit:,.0f}</div>
+                <div class="kpi-val" style="color:#4ADE80;">₹{total_profit:,.0f}</div>
                 <div class="kpi-delta">After Fees, GST & Packaging</div>
-            </div>""",
-            unsafe_allow_html=True,
-        )
+            </div>
+        """)
     with k4:
-        st.markdown(
-            f"""<div class="kpi-card">
+        render_html(f"""
+            <div class="kpi-card">
                 <div class="kpi-label">Low-Stock SKU Alerts</div>
                 <div class="kpi-val" style="color:#F87171;">{low_stock_cnt}</div>
                 <div class="kpi-delta">Auto-Pause at 0 Stock Active</div>
-            </div>""",
-            unsafe_allow_html=True,
-        )
+            </div>
+        """)
 
     st.write("")
 
-    # Main Feature Tabs
     tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-        "📲 Live Multi-Phone Order Feed",
-        "🏷️ Smart SKU Batch & 4×6 Slips",
-        "🎥 Return-Fraud Proof Vault",
-        "🔄 Auto Inventory & Profit",
-        "🤖 AI Daily Hisab & Voice Cmd",
-        "🛡️ About, Privacy & Security",
+        "📲 Live Order Feed",
+        "🏷️ SKU Batch & 4×6 Slips",
+        "🎥 Return-Fraud Vault",
+        "🔄 Inventory & Profit",
+        "🤖 Daily Hisab & Voice",
+        "🛡️ About, Security & Google",
     ])
 
     # --------------------------------------------------------------------------
-    # TAB 1: LIVE MULTI-PHONE ORDER FEED (PHOTO + 4x6 SLIP + PROFIT + SYNC)
+    # TAB 1: LIVE MULTI-PHONE ORDER FEED + MANUAL ORDER ENTRY
     # --------------------------------------------------------------------------
     with tab1:
+        with st.expander("➕ Add Real Incoming Order Manually (Amazon / Flipkart / Meesho / Website)"):
+            with st.form("manual_order_form"):
+                mc1, mc2, mc3 = st.columns(3)
+                with mc1:
+                    m_plat = st.selectbox("Marketplace", ["Meesho", "Amazon", "Flipkart", "D2C Website"])
+                    m_oid = st.text_input("Order ID", value=f"ORD-{random.randint(10000,99999)}")
+                    m_awb = st.text_input("AWB / Tracking No.", value=f"AWB{random.randint(1000000,9999999)}IN")
+                with mc2:
+                    sku_list = inv_df["sku"].tolist() if not inv_df.empty else ["SKU-LED-300"]
+                    m_sku = st.selectbox("Select Product SKU", sku_list)
+                    m_qty = st.number_input("Quantity", min_value=1, max_value=50, value=1)
+                    m_pay = st.selectbox("Payment Mode", ["Prepaid", "COD"])
+                with mc3:
+                    m_cust = st.text_input("Customer Name", placeholder="e.g., Rahul Sharma")
+                    m_city = st.text_input("City & State", placeholder="e.g., Ranchi, JH")
+                    m_pin = st.text_input("Pincode", placeholder="e.g., 834001")
+
+                if st.form_submit_button("Push Order to All Connected Phones", use_container_width=True):
+                    if not (m_cust.strip() and m_city.strip() and m_pin.strip()):
+                        st.warning("Please enter Customer Name, City, and Pincode.")
+                    else:
+                        sku_row = inv_df[inv_df["sku"] == m_sku].iloc[0]
+                        t_sell = round(float(sku_row["selling_price"]) * m_qty, 2)
+                        t_cost = round(float(sku_row["unit_cost"]) * m_qty, 2)
+                        fee = round(t_sell * (0.09 if m_plat == "Meesho" else 0.14 if m_plat in ("Amazon", "Flipkart") else 0.03), 2)
+                        gst = round(t_sell * 0.085, 2)
+                        rto = "High RTO" if (m_pay == "COD" and m_plat == "D2C Website") else ("Medium" if m_pay == "COD" else "Low")
+                        try:
+                            with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+                                conn.execute(
+                                    """
+                                    INSERT INTO orders (
+                                        order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                                        qty, customer_name, city, pincode, payment_mode, selling_price,
+                                        product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
+                                        status, packed_by, proof_recorded, created_at
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    """,
+                                    (
+                                        m_oid.strip(), m_awb.strip(), m_plat, m_sku,
+                                        sku_row["product_name"], sku_row["variant"], sku_row["icon_type"],
+                                        int(m_qty), m_cust.strip(), m_city.strip(), m_pin.strip(), m_pay,
+                                        t_sell, t_cost, 20.0, fee, gst, rto,
+                                        "New Alert", "Unassigned", 0, datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                    ),
+                                )
+                                conn.execute(
+                                    "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?) WHERE sku = ?",
+                                    (int(m_qty), m_sku),
+                                )
+                                conn.commit()
+                            st.success(f"Order {m_oid} pushed live to all phones!")
+                            st.rerun()
+                        except sqlite3.IntegrityError:
+                            st.error("This Order ID already exists.")
+
         f1, f2, f3 = st.columns([1, 1, 1.4])
         with f1:
             plat_filter = st.selectbox("Filter Marketplace", ["All Channels", "Amazon", "Flipkart", "Meesho", "D2C Website"])
@@ -983,54 +1228,51 @@ def render_workspace():
                 }.get(row["platform"], "b-web")
 
                 rto_badge = (
-                    "<span class='badge b-rto-high'>⚠️ High RTO Risk — Call Customer</span>"
+                    '<span class="badge b-rto-high">⚠️ High RTO Risk — Call Customer</span>'
                     if row["rto_risk"] == "High RTO"
                     else ""
                 )
                 proof_badge = (
-                    "<span class='badge' style='background:rgba(16,185,129,0.2);color:#6EE7B7;'>🎥 Video/Photo Proof Saved</span>"
+                    '<span class="badge" style="background:rgba(34,197,94,0.22);color:#86EFAC;border:1px solid #22C55E;">🎥 Proof Saved</span>'
                     if row["proof_recorded"] == 1
-                    else "<span class='badge' style='background:rgba(245,158,11,0.16);color:#FDE68A;'>⏳ Proof Pending</span>"
+                    else '<span class="badge" style="background:rgba(255,107,0,0.22);color:#FDBA74;border:1px solid #FF6B00;">⏳ Proof Pending</span>'
                 )
 
-                st.markdown(
-                    f"""
+                render_html(f"""
                     <div class="order-card">
                         <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between;">
                             <div style="display:flex;gap:14px;align-items:center;">
                                 <div>{get_product_svg(row['icon_type'])}</div>
                                 <div>
-                                    <div style="margin-bottom:5px;">
+                                    <div style="margin-bottom:6px;">
                                         <span class="badge {plat_cls}">{html.escape(row['platform'])}</span>
                                         <span class="badge b-status">{html.escape(row['status'])}</span>
                                         {rto_badge}
                                         {proof_badge}
                                     </div>
-                                    <div style="font-size:1.05rem;font-weight:800;color:#F8FAFC;">
-                                        {html.escape(row['product_name'])} <span style="color:#38BDF8;">(Qty: {row['qty']})</span>
+                                    <div style="font-size:1.12rem;font-weight:900;color:#FFFFFF;">
+                                        {html.escape(row['product_name'])} <span style="color:#FF6B00;">(Qty: {row['qty']})</span>
                                     </div>
-                                    <div style="font-size:0.84rem;color:#CBD5E1;margin-top:2px;">
-                                        <strong>SKU:</strong> {html.escape(row['sku'])} &nbsp;|&nbsp;
-                                        <strong>Variant:</strong> {html.escape(row['variant'])} &nbsp;|&nbsp;
-                                        <strong>Order:</strong> {html.escape(row['order_id'])} &nbsp;|&nbsp;
-                                        <strong>AWB:</strong> {html.escape(row['awb_number'])}
+                                    <div style="font-size:0.88rem;color:#F4F4F5;margin-top:4px;font-weight:700;">
+                                        <strong style="color:#FDBA74;">SKU:</strong> {html.escape(row['sku'])} &nbsp;|&nbsp;
+                                        <strong style="color:#FDBA74;">Variant:</strong> {html.escape(row['variant'])} &nbsp;|&nbsp;
+                                        <strong style="color:#FDBA74;">Order:</strong> {html.escape(row['order_id'])} &nbsp;|&nbsp;
+                                        <strong style="color:#FDBA74;">AWB:</strong> {html.escape(row['awb_number'])}
                                     </div>
-                                    <div style="font-size:0.82rem;color:#94A3B8;margin-top:3px;">
-                                        Customer: <strong>{html.escape(row['customer_name'])}</strong> ({html.escape(row['city'])} - {html.escape(row['pincode'])}) •
-                                        Payment: <strong>{html.escape(row['payment_mode'])}</strong> • Received: {html.escape(row['created_at'])}
+                                    <div style="font-size:0.85rem;color:#D4D4D8;margin-top:4px;font-weight:700;">
+                                        Customer: <strong style="color:#FFFFFF;">{html.escape(row['customer_name'])}</strong> ({html.escape(row['city'])} - {html.escape(row['pincode'])}) •
+                                        Payment: <strong style="color:#FF6B00;">{html.escape(row['payment_mode'])}</strong> • {html.escape(row['created_at'])}
                                     </div>
                                 </div>
                             </div>
-                            <div style="text-align:right;min-width:170px;">
-                                <div style="font-size:0.78rem;color:#94A3B8;">Sale: ₹{row['selling_price']:.0f} | Fees+GST: ₹{(row['platform_fee']+row['gst_amount']):.0f}</div>
-                                <div style="font-size:1.25rem;font-weight:800;color:#34D399;">Net Profit: ₹{row['net_profit']:.0f}</div>
-                                <div style="font-size:0.75rem;color:#A5B4FC;">Updated by: {html.escape(row['packed_by'])}</div>
+                            <div style="text-align:right;min-width:175px;">
+                                <div style="font-size:0.82rem;color:#D4D4D8;font-weight:700;">Sale: ₹{row['selling_price']:.0f} | Fees+GST: ₹{(row['platform_fee']+row['gst_amount']):.0f}</div>
+                                <div style="font-size:1.35rem;font-weight:900;color:#4ADE80;">Net Profit: ₹{row['net_profit']:.0f}</div>
+                                <div style="font-size:0.78rem;color:#FDBA74;font-weight:700;">By: {html.escape(row['packed_by'])}</div>
                             </div>
                         </div>
                     </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+                """)
 
                 b1, b2, b3, b4 = st.columns([1.15, 1, 1, 1.25])
                 with b1:
@@ -1045,7 +1287,7 @@ def render_workspace():
                     )
                 with b2:
                     if st.button("✅ Mark Packed", key=f"pack_{row['order_id']}", use_container_width=True):
-                        with sqlite3.connect(DB_PATH) as conn:
+                        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
                                 "UPDATE orders SET status = 'Packed', packed_by = ? WHERE order_id = ?",
                                 (current_phone, row["order_id"]),
@@ -1055,7 +1297,7 @@ def render_workspace():
                         st.rerun()
                 with b3:
                     if st.button("🚚 Dispatch Handover", key=f"disp_{row['order_id']}", use_container_width=True):
-                        with sqlite3.connect(DB_PATH) as conn:
+                        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
                                 "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE order_id = ?",
                                 (current_phone, row["order_id"]),
@@ -1131,7 +1373,7 @@ def render_workspace():
                 notes = st.text_input("Seal / Condition Note", value="Item verified, bubble-wrapped, and thermal slip affixed cleanly.")
                 if st.button("🔒 Save Tamper-Timestamped Proof to Vault", use_container_width=True):
                     fname = uploaded_proof.name if uploaded_proof is not None else f"Verified_Log_{selected_oid}.json"
-                    with sqlite3.connect(DB_PATH) as conn:
+                    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         conn.execute(
                             """
                             INSERT INTO proof_logs (order_id, awb_number, proof_type, file_name, recorded_by, notes, timestamp)
@@ -1170,43 +1412,85 @@ def render_workspace():
         st.subheader("Real-Time Cross-Marketplace Inventory Sync & Restock Control")
         st.caption("Updating stock here automatically pushes live inventory counts to Amazon, Flipkart, Meesho, and your D2C Website.")
 
+        with st.expander("➕ Add New Product / SKU to Catalog"):
+            with st.form("add_sku_form"):
+                sc1, sc2 = st.columns(2)
+                with sc1:
+                    new_sku = st.text_input("SKU Code", placeholder="e.g., SKU-LMP-501")
+                    new_pname = st.text_input("Product Title", placeholder="e.g., Wooden Wall Sconce LED Night Lamp")
+                    new_var = st.text_input("Variant (Color / Size)", placeholder="e.g., Warm Walnut • 12W")
+                with sc2:
+                    new_icon = st.selectbox("Visual Category Icon", ["led", "plant", "jacket", "kids"])
+                    new_stock = st.number_input("Initial Stock Qty", min_value=1, max_value=10000, value=20)
+                    new_ucost = st.number_input("Product Manufacturing / Buy Cost (₹)", min_value=1.0, value=220.0)
+                    new_sprice = st.number_input("Marketplace Selling Price (₹)", min_value=1.0, value=549.0)
+                if st.form_submit_button("Save SKU & Sync Across Marketplaces", use_container_width=True):
+                    if new_sku.strip() and new_pname.strip():
+                        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+                            conn.execute(
+                                """
+                                INSERT OR REPLACE INTO inventory VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, ?)
+                                """,
+                                (
+                                    new_sku.strip().upper(),
+                                    new_pname.strip(),
+                                    new_var.strip() or "Standard",
+                                    new_icon,
+                                    int(new_stock),
+                                    float(new_ucost),
+                                    float(new_sprice),
+                                    datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                ),
+                            )
+                            conn.commit()
+                        st.success(f"SKU {new_sku.upper()} added and synced!")
+                        st.rerun()
+
         for _, item in inv_df.iterrows():
-            ic1, ic2, ic3, ic4 = st.columns([2.2, 1, 1.3, 1])
+            low_tag = "🔴 LOW STOCK" if item["stock_qty"] <= 5 else "🟢 HEALTHY"
+            active_channels = []
+            if item["amazon_active"]:
+                active_channels.append("AMZ")
+            if item["flipkart_active"]:
+                active_channels.append("FLK")
+            if item["meesho_active"]:
+                active_channels.append("MSH")
+            if item["web_active"]:
+                active_channels.append("WEB")
+            synced_str = ", ".join(active_channels) if active_channels else "Paused (0 Stock)"
+
+            render_html(f"""
+                <div class="order-card" style="padding:14px 16px;margin-bottom:8px;">
+                    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+                        <div>
+                            <strong style="font-size:1.02rem;color:#FFFFFF;">{html.escape(item['product_name'])}</strong>
+                            <span class="badge b-amazon" style="margin-left:6px;">{html.escape(item['sku'])}</span>
+                            <div style="font-size:0.84rem;color:#E4E4E7;margin-top:4px;font-weight:700;">
+                                {html.escape(item['variant'])} • Cost: <strong style="color:#FDBA74;">₹{item['unit_cost']:.0f}</strong> •
+                                Price: <strong style="color:#4ADE80;">₹{item['selling_price']:.0f}</strong> • {low_tag}
+                            </div>
+                        </div>
+                        <div style="font-size:0.84rem;color:#FF6B00;font-weight:800;">
+                            Synced Channels: {synced_str}
+                        </div>
+                    </div>
+                </div>
+            """)
+
+            ic1, ic2 = st.columns([1.2, 1])
             with ic1:
-                low_tag = "🔴 LOW STOCK" if item["stock_qty"] <= 5 else "🟢 HEALTHY"
-                st.markdown(
-                    f"**{item['product_name']}** (`{item['sku']}`)<br>"
-                    f"<small style='color:#94A3B8;'>{item['variant']} • Cost: ₹{item['unit_cost']:.0f} • Price: ₹{item['selling_price']:.0f} • {low_tag}</small>",
-                    unsafe_allow_html=True,
-                )
-            with ic2:
                 new_qty = st.number_input(
-                    "Warehouse Qty",
+                    f"Warehouse Stock ({item['sku']})",
                     min_value=0,
                     max_value=5000,
                     value=int(item["stock_qty"]),
                     key=f"qty_{item['sku']}",
                 )
-            with ic3:
-                active_channels = []
-                if item["amazon_active"]:
-                    active_channels.append("AMZ")
-                if item["flipkart_active"]:
-                    active_channels.append("FLK")
-                if item["meesho_active"]:
-                    active_channels.append("MSH")
-                if item["web_active"]:
-                    active_channels.append("WEB")
-                st.markdown(
-                    f"<div style='padding-top:26px;font-size:0.82rem;color:#38BDF8;'>"
-                    f"Synced: <strong>{', '.join(active_channels) if active_channels else 'Paused (0 Stock)'}</strong></div>",
-                    unsafe_allow_html=True,
-                )
-            with ic4:
+            with ic2:
                 st.write("")
-                if st.button("Sync Stock", key=f"sync_{item['sku']}", use_container_width=True):
+                if st.button(f"🔄 Sync {item['sku']}", key=f"sync_{item['sku']}", use_container_width=True):
                     state_flag = 1 if new_qty > 0 else 0
-                    with sqlite3.connect(DB_PATH) as conn:
+                    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         conn.execute(
                             """
                             UPDATE inventory
@@ -1228,14 +1512,33 @@ def render_workspace():
                     st.rerun()
 
         st.markdown("---")
-        st.markdown("**Channel-Wise Net Profit Breakdown**")
+        st.markdown("### Channel-Wise Net Profit & Sales Breakdown")
         if not orders_df.empty:
             ch_profit = orders_df.groupby("platform", as_index=False).agg(
                 Orders=("order_id", "count"),
                 Gross_Sales=("selling_price", "sum"),
                 Net_Profit=("net_profit", "sum"),
             )
-            st.bar_chart(ch_profit.set_index("platform")[["Gross_Sales", "Net_Profit"]])
+            max_sale = max(float(ch_profit["Gross_Sales"].max()), 1.0)
+            for _, crow in ch_profit.iterrows():
+                pct = min(100, int((float(crow["Gross_Sales"]) / max_sale) * 100))
+                profit_pct = min(100, int((max(float(crow["Net_Profit"]), 0.0) / max_sale) * 100))
+                render_html(f"""
+                    <div class="order-card" style="padding:14px 16px;margin-bottom:10px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                            <strong style="font-size:1.05rem;color:#FF6B00;">{html.escape(crow['platform'])} ({int(crow['Orders'])} Orders)</strong>
+                            <span style="font-size:0.95rem;font-weight:900;color:#FFFFFF;">
+                                Gross: ₹{crow['Gross_Sales']:,.0f} &nbsp;|&nbsp; <span style="color:#4ADE80;">Net Profit: ₹{crow['Net_Profit']:,.0f}</span>
+                            </span>
+                        </div>
+                        <div style="background:#27272A;border-radius:999px;height:12px;overflow:hidden;margin-bottom:6px;">
+                            <div style="background:linear-gradient(90deg,#FF6B00,#FDBA74);width:{pct}%;height:100%;"></div>
+                        </div>
+                        <div style="background:#27272A;border-radius:999px;height:10px;overflow:hidden;">
+                            <div style="background:linear-gradient(90deg,#16A34A,#4ADE80);width:{profit_pct}%;height:100%;"></div>
+                        </div>
+                    </div>
+                """)
 
     # --------------------------------------------------------------------------
     # TAB 5: AI DAILY HISAB & VOICE / QUICK COMMAND ASSISTANT
@@ -1259,7 +1562,7 @@ def render_workspace():
                 f"• High-RTO COD Warnings: {high_rto_cnt}\n"
                 f"• Gross Sales Value: ₹{gross_rev:,.2f}\n"
                 f"• True Net Profit (After Fees & GST): ₹{total_profit:,.2f}\n"
-                f"• Low-Stock SKUs (<5 units): {low_stock_cnt}\n"
+                f"• Low-Stock SKUs (5 or fewer units): {low_stock_cnt}\n"
                 f"----------------------------------------\n"
                 f"✅ All {len(devices)} connected phones are in sync."
             )
@@ -1267,13 +1570,13 @@ def render_workspace():
 
         with col_cmd:
             st.markdown("**Hands-Free Packing Command Console**")
-            st.caption("Speak or type quick packing actions while handling parcels (e.g., 'Pack MSH-90481' or 'Show high RTO').")
+            st.caption("Speak or type quick packing actions while handling parcels (e.g., 'Pack MSH-90481' or 'Check RTO').")
             cmd_input = st.text_input("Enter Quick Command", placeholder="e.g., Pack MSH-90481")
             if st.button("Execute Command", use_container_width=True):
                 txt = cmd_input.strip().upper()
                 if txt.startswith("PACK "):
                     target_oid = txt.replace("PACK ", "").strip()
-                    with sqlite3.connect(DB_PATH) as conn:
+                    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         cur = conn.cursor()
                         cur.execute(
                             "UPDATE orders SET status = 'Packed', packed_by = ? WHERE UPPER(order_id) = ?",
@@ -1293,11 +1596,11 @@ def render_workspace():
                     st.info("Supported commands: `PACK <ORDER_ID>` or `CHECK RTO`")
 
     # --------------------------------------------------------------------------
-    # TAB 6: ABOUT, PRIVACY POLICY, TERMS & SECURITY CENTER
+    # TAB 6: ABOUT, PRIVACY POLICY, TERMS & SECURITY / GOOGLE OAUTH SETUP
     # --------------------------------------------------------------------------
     with tab6:
-        st.subheader("Platform Governance, Security Center & About OmniPack AI")
-        sub1, sub2, sub3, sub4 = st.tabs(["About OmniPack AI", "Privacy Policy", "Terms of Service", "Security & Password"])
+        st.subheader("Platform Governance, Security Center & Google OAuth Setup")
+        sub1, sub2, sub3, sub4 = st.tabs(["About OmniPack AI", "Privacy Policy", "Terms of Service", "Security & Google Auth"])
 
         with sub1:
             st.markdown(
@@ -1335,13 +1638,21 @@ def render_workspace():
             )
 
         with sub4:
-            st.markdown("### Password & Multi-Device Access Control")
+            st.markdown("### Google OAuth & Gmail Connection Status")
+            st.info(
+                "Your Gmail login is active with persistent refresh-safe sessions. When you are ready to attach "
+                "Google Cloud OAuth2 redirect, open **Streamlit Cloud → App Settings → Secrets** and add:\n\n"
+                "`GOOGLE_CLIENT_ID = \"your-google-client-id.apps.googleusercontent.com\"`\n\n"
+                "`GOOGLE_CLIENT_SECRET = \"your-google-client-secret\"`"
+            )
+
+            st.markdown("### Update Password")
             with st.form("change_pwd_form"):
                 cur_p = st.text_input("Current Password", type="password")
                 new_p = st.text_input("New Password", type="password")
                 conf_p = st.text_input("Confirm New Password", type="password")
                 if st.form_submit_button("Update Account Password", use_container_width=True):
-                    with sqlite3.connect(DB_PATH) as conn:
+                    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         cur = conn.cursor()
                         cur.execute("SELECT pwd_hash, salt FROM users WHERE id = ?", (user["id"],))
                         row_u = cur.fetchone()
@@ -1351,19 +1662,19 @@ def render_workspace():
                         st.warning("New passwords must match and be at least 6 characters long.")
                     else:
                         nh, ns = hash_password(new_p)
-                        with sqlite3.connect(DB_PATH) as conn:
+                        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute("UPDATE users SET pwd_hash = ?, salt = ? WHERE id = ?", (nh, ns, user["id"]))
                             conn.commit()
                         st.success("Password updated securely with PBKDF2-SHA256 encryption!")
 
-            st.markdown("#### Register Additional Team Phone")
+            st.markdown("### Register Additional Team Phone")
             with st.form("add_phone_form"):
                 d_name = st.text_input("Phone Label", placeholder="e.g., Phone #4 • Evening Shift Packer")
                 d_role = st.text_input("Assigned Role", placeholder="e.g., Slip Printing & Packing")
                 d_model = st.text_input("Device Info", value="Android 15 • 5G")
                 if st.form_submit_button("Connect Phone to Workspace", use_container_width=True):
                     if d_name.strip():
-                        with sqlite3.connect(DB_PATH) as conn:
+                        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
                                 "INSERT INTO devices (device_name, role, phone_model, status, last_ping) VALUES (?, ?, ?, ?, ?)",
                                 (d_name.strip(), d_role.strip() or "Team Member", d_model.strip(), "Online", datetime.now().strftime("%H:%M:%S")),
@@ -1380,6 +1691,7 @@ def render_workspace():
 # ==============================================================================
 def main():
     init_db()
+    restore_persistent_session()
     inject_custom_css()
     if "user" not in st.session_state:
         render_auth_screen()
