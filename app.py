@@ -11,7 +11,6 @@ import base64
 import imaplib
 import email
 from email.header import decode_header
-import urllib.request
 from datetime import datetime, timedelta
 import pandas as pd
 
@@ -19,8 +18,8 @@ import pandas as pd
 # PAGE CONFIGURATION (Must be first Streamlit call)
 # ==============================================================================
 st.set_page_config(
-    page_title="OmniPack AI | Multi-Channel Order Sync, Gmail Parser & Baby Voice Copilot",
-    page_icon="👶",
+    page_title="OmniPack AI | Multi-Channel Order Sync, Gmail Parser & Voice Robot",
+    page_icon="🤖",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -549,7 +548,7 @@ def fetch_real_gmail_orders(gmail_user: str, app_password: str, max_emails: int 
 
 
 # ==============================================================================
-# ROYAL SAPPHIRE 3D LOGO & PRODUCT CARDS
+# ROYAL SAPPHIRE 3D LOGO, 3D GLOSSY WHITE-CYAN ROBOT & PRODUCT CARDS
 # ==============================================================================
 def get_3d_logo_svg(size: int = 76) -> str:
     return (
@@ -575,6 +574,53 @@ def get_3d_logo_svg(size: int = 76) -> str:
         '<polygon points="36,24 74,44 67,48 29,28" fill="rgba(255,255,255,0.75)"/>'
         '<circle cx="84" cy="82" r="18" fill="url(#rbCheck)" stroke="#FFFFFF" stroke-width="3.5"/>'
         '<path d="M76 82L82 88L93 76" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>'
+    )
+
+
+def get_glossy_3d_robot_svg(size: int = 64) -> str:
+    """Glossy 3D White & Sky-Blue Floating Robot matching user's reference image."""
+    return (
+        f'<svg class="bot-float-anim" width="{size}" height="{size}" viewBox="0 0 120 124" fill="none" xmlns="http://www.w3.org/2000/svg">'
+        '<defs>'
+        '<radialGradient id="whiteSphere" cx="40%" cy="30%" r="65%">'
+        '<stop offset="0%" stop-color="#FFFFFF"/>'
+        '<stop offset="68%" stop-color="#E2E8F0"/>'
+        '<stop offset="100%" stop-color="#94A3B8"/>'
+        '</radialGradient>'
+        '<linearGradient id="earPod" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#93C5FD"/>'
+        '<stop offset="100%" stop-color="#3B82F6"/>'
+        '</linearGradient>'
+        '<radialGradient id="visorScreen" cx="50%" cy="35%" r="65%">'
+        '<stop offset="0%" stop-color="#1E3A5F"/>'
+        '<stop offset="100%" stop-color="#09111E"/>'
+        '</radialGradient>'
+        '</defs>'
+        '<!-- Side Ear Pods -->'
+        '<rect x="16" y="34" width="12" height="24" rx="6" fill="url(#earPod)" stroke="#60A5FA" stroke-width="1.2"/>'
+        '<rect x="92" y="34" width="12" height="24" rx="6" fill="url(#earPod)" stroke="#60A5FA" stroke-width="1.2"/>'
+        '<!-- Glossy Spherical Head -->'
+        '<rect x="23" y="14" width="74" height="58" rx="28" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.5"/>'
+        '<!-- Dark Navy Visor -->'
+        '<rect x="32" y="25" width="56" height="36" rx="15" fill="url(#visorScreen)" stroke="#38BDF8" stroke-width="1.6"/>'
+        '<!-- Glowing Cyan Eyes -->'
+        '<g class="bot-eye-blink">'
+        '<circle cx="46" cy="42" r="5" fill="#22D3EE"/>'
+        '<circle cx="74" cy="42" r="5" fill="#22D3EE"/>'
+        '</g>'
+        '<!-- Glowing Cyan Smile -->'
+        '<path d="M53 50 Q60 56 67 50" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" fill="none"/>'
+        '<!-- Glowing Neck Collar Ring -->'
+        '<ellipse cx="60" cy="73" rx="18" ry="4.5" fill="#38BDF8"/>'
+        '<!-- Left Arm -->'
+        '<path d="M35 79 C22 82, 18 95, 24 100 C29 103, 35 95, 38 88" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.2"/>'
+        '<!-- Right Waving Arm -->'
+        '<g class="bot-wave-arm">'
+        '<path d="M84 82 C95 76, 102 64, 96 59 C91 56, 85 65, 81 74" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.2"/>'
+        '</g>'
+        '<!-- Rounded Chubby Body & Stubby Feet -->'
+        '<path d="M37 75 C37 71, 83 71, 83 75 L84 96 C84 105, 76 114, 71 114 C67 114, 65 107, 62 107 L58 107 C55 107, 53 114, 49 114 C44 114, 36 105, 36 96 Z" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.5"/>'
         '</svg>'
     )
 
@@ -711,13 +757,14 @@ def generate_profit_report_html(orders_df: pd.DataFrame, store_name: str) -> str
     net = float(orders_df["net_profit"].sum()) if not orders_df.empty else 0.0
 
     rows_html = ""
-    for _, r in orders_df.iterrows():
-        rows_html += (
-            f"<tr><td>{html.escape(r['order_id'])}</td><td>{html.escape(r['platform'])}</td>"
-            f"<td>{html.escape(r['sku'])}</td><td>{r['qty']}</td>"
-            f"<td>₹{r['selling_price']:.0f}</td><td>₹{r['net_profit']:.0f}</td>"
-            f"<td>{html.escape(r['status'])}</td></tr>"
-        )
+    if not orders_df.empty:
+        for _, r in orders_df.iterrows():
+            rows_html += (
+                f"<tr><td>{html.escape(str(r['order_id']))}</td><td>{html.escape(str(r['platform']))}</td>"
+                f"<td>{html.escape(str(r['sku']))}</td><td>{int(r['qty'])}</td>"
+                f"<td>₹{float(r['selling_price']):.0f}</td><td>₹{float(r['net_profit']):.0f}</td>"
+                f"<td>{html.escape(str(r['status']))}</td></tr>"
+            )
 
     return f"""<!DOCTYPE html>
 <html>
@@ -752,9 +799,9 @@ def generate_profit_report_html(orders_df: pd.DataFrame, store_name: str) -> str
 
 
 # ==============================================================================
-# SERVER-SIDE VOICE COMMAND EXECUTOR (FOR LIVE DB MUTATIONS FROM BABY HUMAN)
+# SERVER-SIDE VOICE COMMAND EXECUTOR (FOR LIVE DB MUTATIONS FROM LEFT ROBOT)
 # ==============================================================================
-def execute_baby_server_command(cmd_str: str, current_phone: str) -> str:
+def execute_robot_server_command(cmd_str: str, current_phone: str) -> str:
     cmd = cmd_str.strip()
     low = cmd.lower()
 
@@ -762,35 +809,32 @@ def execute_baby_server_command(cmd_str: str, current_phone: str) -> str:
         orders_df = pd.read_sql_query("SELECT order_id, status FROM orders", conn)
         all_oids = orders_df["order_id"].tolist() if not orders_df.empty else []
 
-        # Pack all pending orders
         if ("sab" in low or "all" in low) and "pack" in low:
             cur = conn.cursor()
             cur.execute(
                 "UPDATE orders SET status = 'Packed', packed_by = ? WHERE status = 'New Alert'",
-                (f"Baby Omni Voice ({current_phone})",),
+                (f"OmniBot Voice ({current_phone})",),
             )
             cnt = cur.rowcount
             conn.commit()
             return f"Done! Maine {cnt} pending orders ko Packed mark kar diya hai aur sabhi phones par sync ho gaya hai!"
 
-        # Pack specific order ID
         if "pack" in low:
             for oid in all_oids:
                 if oid.lower() in low:
                     conn.execute(
                         "UPDATE orders SET status = 'Packed', packed_by = ? WHERE order_id = ?",
-                        (f"Baby Omni Voice ({current_phone})", oid),
+                        (f"OmniBot Voice ({current_phone})", oid),
                     )
                     conn.commit()
                     return f"Ho gaya! Order {oid} ko Packed mark kar diya hai aur sabhi phones par update bhej diya hai."
 
-        # Dispatch specific order ID
         if "dispatch" in low:
             for oid in all_oids:
                 if oid.lower() in low:
                     conn.execute(
                         "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE order_id = ?",
-                        (f"Baby Omni Voice ({current_phone})", oid),
+                        (f"OmniBot Voice ({current_phone})", oid),
                     )
                     conn.commit()
                     return f"Courier handover complete! Order {oid} ab Dispatched ho gaya hai."
@@ -803,9 +847,9 @@ def execute_baby_server_command(cmd_str: str, current_phone: str) -> str:
 
 
 # ==============================================================================
-# FLOATING BOTTOM-RIGHT MINI BABY HUMAN COPILOT (SEES LIVE APP + AUTO VOICE)
+# FLOATING LEFT-SIDE GLOSSY 3D ROBOT COPILOT (AUTO VOICE + AUTO DOWNLOAD)
 # ==============================================================================
-def render_floating_baby_human_copilot(
+def render_floating_left_robot_copilot(
     user: dict,
     orders_df: pd.DataFrame,
     inv_df: pd.DataFrame,
@@ -825,17 +869,15 @@ def render_floating_baby_human_copilot(
     total_fees = float((orders_df["platform_fee"] + orders_df["gst_amount"] + orders_df["packaging_cost"]).sum()) if total_orders else 0.0
     net_profit = float(orders_df["net_profit"].sum()) if total_orders else 0.0
 
-    # Prepare Channel-wise Profit Breakdown
     channel_profits = {}
     if total_orders:
         for plat, grp in orders_df.groupby("platform"):
-            channel_profits[plat] = {
+            channel_profits[str(plat)] = {
                 "orders": int(len(grp)),
                 "sales": round(float(grp["selling_price"].sum()), 0),
                 "profit": round(float(grp["net_profit"].sum()), 0),
             }
 
-    # Prepare Pre-Encoded 4x6 Slips & Profit Report for Instant Zero-Click Voice Downloads
     slip_target_df = pending_df if not pending_df.empty else orders_df
     bulk_slip_html = generate_4x6_slip_html(slip_target_df.to_dict(orient="records"), user["store_name"]) if not slip_target_df.empty else ""
     bulk_slip_b64 = base64.b64encode(bulk_slip_html.encode("utf-8")).decode("ascii") if bulk_slip_html else ""
@@ -844,17 +886,17 @@ def render_floating_baby_human_copilot(
     if not orders_df.empty:
         for _, r in orders_df.iterrows():
             s_html = generate_4x6_slip_html([r.to_dict()], user["store_name"])
-            individual_slips_b64[r["order_id"].upper()] = base64.b64encode(s_html.encode("utf-8")).decode("ascii")
+            individual_slips_b64[str(r["order_id"]).upper()] = base64.b64encode(s_html.encode("utf-8")).decode("ascii")
 
     profit_rep_html = generate_profit_report_html(orders_df, user["store_name"])
     profit_rep_b64 = base64.b64encode(profit_rep_html.encode("utf-8")).decode("ascii")
 
     live_context = {
-        "sellerName": user["full_name"],
-        "storeName": user["store_name"],
-        "activePhone": current_phone,
-        "connectedPhones": [d[1] for d in devices],
-        "totalOrders": total_orders,
+        "sellerName": str(user["full_name"]),
+        "storeName": str(user["store_name"]),
+        "activePhone": str(current_phone),
+        "connectedPhones": [str(d[1]) for d in devices],
+        "totalOrders": int(total_orders),
         "pendingCount": int(len(pending_df)),
         "packedCount": int(len(packed_df)),
         "dispatchedCount": int(len(disp_df)),
@@ -864,75 +906,77 @@ def render_floating_baby_human_copilot(
         "channelProfits": channel_profits,
         "pendingOrders": [
             {
-                "order_id": r["order_id"],
-                "platform": r["platform"],
-                "product": r["product_name"],
+                "order_id": str(r["order_id"]),
+                "platform": str(r["platform"]),
+                "product": str(r["product_name"]),
                 "qty": int(r["qty"]),
                 "profit": round(float(r["net_profit"]), 0),
-                "rto": r["rto_risk"],
+                "rto": str(r["rto_risk"]),
             }
             for _, r in pending_df.iterrows()
         ],
-        "allOrderIds": orders_df["order_id"].tolist() if total_orders else [],
-        "highRtoOrders": rto_df["order_id"].tolist() if not rto_df.empty else [],
+        "allOrderIds": [str(x) for x in orders_df["order_id"].tolist()] if total_orders else [],
+        "highRtoOrders": [str(x) for x in rto_df["order_id"].tolist()] if not rto_df.empty else [],
         "lowStockSkus": [
-            {"sku": r["sku"], "name": r["product_name"], "qty": int(r["stock_qty"])}
+            {"sku": str(r["sku"]), "name": str(r["product_name"]), "qty": int(r["stock_qty"])}
             for _, r in low_inv.iterrows()
         ],
         "proofCount": int(len(proofs_df)),
         "bulkSlipB64": bulk_slip_b64,
         "individualSlipsB64": individual_slips_b64,
         "profitReportB64": profit_rep_b64,
-        "lastServerReply": last_action_feedback,
+        "lastServerReply": str(last_action_feedback),
     }
 
     context_json = json.dumps(live_context)
 
-    # Pin this specific component iframe cleanly to bottom-right of viewport
+    # Pin iframe cleanly to BOTTOM-LEFT of viewport across all Streamlit versions
     render_html("""
         <style>
-        div:has(> #baby-omni-anchor) + div[data-testid="stIFrame"] {
+        div[data-testid="stElementContainer"]:has(iframe[height="468"]),
+        div.element-container:has(iframe[height="468"]) {
             position: fixed !important;
-            bottom: 14px !important;
-            right: 14px !important;
-            width: 355px !important;
+            bottom: 12px !important;
+            left: 12px !important;
+            width: 345px !important;
             max-width: 92vw !important;
-            height: 490px !important;
+            height: 468px !important;
             z-index: 999999 !important;
             background: transparent !important;
             pointer-events: auto !important;
         }
-        div:has(> #baby-omni-anchor) + div[data-testid="stIFrame"] iframe {
+        div[data-testid="stElementContainer"]:has(iframe[height="468"]) iframe,
+        div.element-container:has(iframe[height="468"]) iframe {
             width: 100% !important;
             height: 100% !important;
             background: transparent !important;
             border: none !important;
         }
         </style>
-        <div id="baby-omni-anchor" style="display:none;"></div>
     """)
 
-    baby_widget_html = f"""
+    # Plain raw string (NO f-string) so CSS/JS curly braces NEVER cause ValueError!
+    robot_widget_template = """
     <!DOCTYPE html>
     <html>
     <head>
     <meta charset="utf-8">
     <style>
-      * {{ box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }}
-      html, body {{
+      * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+      html, body {
         margin: 0; padding: 0; width: 100%; height: 100%;
         background: transparent; overflow: hidden;
-      }}
-      .dock {{
+      }
+      .dock {
         width: 100%; height: 100%;
-        display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end;
-        padding: 6px;
-      }}
+        display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start;
+        padding: 4px;
+      }
 
-      /* Floating Chat Drawer above Mini Baby Human */
-      .chat-drawer {{
+      /* Floating Chat Drawer above Left-Side 3D Robot */
+      .chat-drawer {
         width: 100%;
-        background: rgba(255, 255, 255, 0.97);
+        background: rgba(255, 255, 255, 0.98);
         backdrop-filter: blur(14px);
         border: 2px solid #2563EB;
         border-radius: 22px;
@@ -941,57 +985,56 @@ def render_floating_baby_human_copilot(
         flex-direction: column;
         overflow: hidden;
         margin-bottom: 8px;
-        transition: all 0.25s ease;
-        max-height: 350px;
-      }}
-      .chat-drawer.minimized {{
+        max-height: 345px;
+      }
+      .chat-drawer.minimized {
         display: none;
-      }}
+      }
 
-      .drawer-head {{
-        background: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%);
+      .drawer-head {
+        background: linear-gradient(135deg, #2563EB 0%, #0284C7 100%);
         color: #FFFFFF;
         padding: 10px 14px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-      }}
-      .drawer-title {{ font-size: 13.5px; font-weight: 900; }}
-      .drawer-sub {{ font-size: 10.5px; color: #DBEAFE; font-weight: 700; }}
-      .head-actions {{ display: flex; gap: 6px; align-items: center; }}
-      .auto-pill {{
-        background: rgba(255,255,255,0.2);
+      }
+      .drawer-title { font-size: 13.5px; font-weight: 900; color: #FFFFFF; }
+      .drawer-sub { font-size: 10.5px; color: #E0F2FE; font-weight: 700; }
+      .head-actions { display: flex; gap: 6px; align-items: center; }
+      .auto-pill {
+        background: rgba(255,255,255,0.22);
         color: #FFFFFF;
-        border: 1px solid rgba(255,255,255,0.5);
+        border: 1px solid rgba(255,255,255,0.6);
         border-radius: 999px;
         padding: 3px 9px;
         font-size: 10.5px;
         font-weight: 800;
         cursor: pointer;
-      }}
-      .auto-pill.active {{
+      }
+      .auto-pill.active {
         background: #10B981;
         border-color: #A7F3D0;
-      }}
-      .close-btn {{
-        background: rgba(255,255,255,0.18);
+      }
+      .close-btn {
+        background: rgba(255,255,255,0.2);
         color: #FFFFFF;
         border: none;
         border-radius: 8px;
         width: 24px; height: 24px;
         font-weight: 900; cursor: pointer;
-      }}
+      }
 
-      .msg-feed {{
+      .msg-feed {
         padding: 10px 12px;
         overflow-y: auto;
-        max-height: 195px;
+        max-height: 190px;
         display: flex;
         flex-direction: column;
         gap: 8px;
         background: #F8FAFC;
-      }}
-      .b-msg {{
+      }
+      .b-msg {
         background: #FFFFFF;
         border: 1.5px solid #BFDBFE;
         border-radius: 14px 14px 14px 4px;
@@ -1001,8 +1044,8 @@ def render_floating_baby_human_copilot(
         color: #0F172A;
         font-weight: 600;
         box-shadow: 0 2px 6px rgba(15,23,42,0.04);
-      }}
-      .u-msg {{
+      }
+      .u-msg {
         background: #2563EB;
         color: #FFFFFF;
         border-radius: 14px 14px 4px 14px;
@@ -1011,17 +1054,17 @@ def render_floating_baby_human_copilot(
         font-weight: 700;
         align-self: flex-end;
         max-width: 85%;
-      }}
+      }
 
-      .quick-chips {{
+      .quick-chips {
         display: flex;
         gap: 5px;
         padding: 6px 10px;
         overflow-x: auto;
         background: #EFF6FF;
         border-top: 1px solid #DBEAFE;
-      }}
-      .chip {{
+      }
+      .chip {
         background: #FFFFFF;
         color: #1D4ED8;
         border: 1px solid #93C5FD;
@@ -1031,27 +1074,29 @@ def render_floating_baby_human_copilot(
         font-weight: 800;
         white-space: nowrap;
         cursor: pointer;
-      }}
-      .chip:hover {{ background: #2563EB; color: #FFFFFF; }}
+      }
+      .chip:hover { background: #2563EB; color: #FFFFFF; }
 
-      .input-bar {{
+      .input-bar {
         display: flex;
         gap: 6px;
         padding: 8px 10px;
         background: #FFFFFF;
         border-top: 1px solid #E2E8F0;
-      }}
-      .txt-in {{
+      }
+      .txt-in {
         flex: 1;
         border: 1.5px solid #CBD5E1;
         border-radius: 999px;
         padding: 6px 12px;
         font-size: 12px;
         font-weight: 700;
+        color: #0F172A;
+        background: #FFFFFF;
         outline: none;
-      }}
-      .txt-in:focus {{ border-color: #2563EB; }}
-      .mic-mini {{
+      }
+      .txt-in:focus { border-color: #2563EB; }
+      .mic-mini {
         background: #10B981;
         color: #FFFFFF;
         border: none;
@@ -1060,12 +1105,12 @@ def render_floating_baby_human_copilot(
         font-size: 14px;
         cursor: pointer;
         font-weight: 900;
-      }}
-      .mic-mini.listening {{
+      }
+      .mic-mini.listening {
         background: #EF4444;
         animation: ringPulse 1s infinite;
-      }}
-      .send-mini {{
+      }
+      .send-mini {
         background: #2563EB;
         color: #FFFFFF;
         border: none;
@@ -1074,62 +1119,70 @@ def render_floating_baby_human_copilot(
         font-size: 11.5px;
         font-weight: 800;
         cursor: pointer;
-      }}
+      }
 
-      /* Bottom-Right Mini Baby Human Trigger Button */
-      .baby-launcher {{
+      /* Bottom-Left Glossy 3D White & Cyan Floating Robot Launcher */
+      .robot-launcher {
         display: flex;
         align-items: center;
         gap: 10px;
         background: linear-gradient(135deg, #FFFFFF 0%, #EFF6FF 100%);
         border: 2px solid #2563EB;
         border-radius: 999px;
-        padding: 6px 14px 6px 8px;
+        padding: 5px 15px 5px 7px;
         box-shadow: 0 12px 28px rgba(37, 99, 235, 0.28);
         cursor: pointer;
         user-select: none;
-      }}
-      .baby-launcher:hover {{ transform: translateY(-2px); }}
+      }
+      .robot-launcher:hover { transform: translateY(-2px); }
 
-      .baby-float {{
-        animation: babyBounce 2.2s ease-in-out infinite;
+      .robo-float {
+        animation: roboHover 2.2s ease-in-out infinite;
         transform-origin: center bottom;
-      }}
-      @keyframes babyBounce {{
+      }
+      @keyframes roboHover {
         0%, 100% { transform: translateY(0px) rotate(0deg); }
-        50% { transform: translateY(-5px) rotate(2deg); }
-      }}
-      .baby-hand-wave {{
-        transform-origin: 18px 66px;
-        animation: babyWave 1.5s ease-in-out infinite;
-      }}
-      @keyframes babyWave {{
+        50% { transform: translateY(-6px) rotate(-2deg); }
+      }
+      .robo-wave {
+        transform-origin: 82px 74px;
+        animation: roboWaveHand 1.4s ease-in-out infinite;
+      }
+      @keyframes roboWaveHand {
         0%, 100% { transform: rotate(0deg); }
-        50% { transform: rotate(26deg); }
-      }}
-      .baby-eye {{
+        50% { transform: rotate(-22deg); }
+      }
+      .robo-eye {
         transform-origin: center;
-        animation: babyBlink 3.2s infinite;
-      }}
-      @keyframes babyBlink {{
+        animation: roboEyeBlink 3.2s infinite;
+      }
+      @keyframes roboEyeBlink {
         0%, 46%, 50%, 100% { transform: scaleY(1); }
-        48% { transform: scaleY(0.1); }
-      }}
-      @keyframes ringPulse {{
+        48% { transform: scaleY(0.12); }
+      }
+      .robo-shadow {
+        animation: shadowScale 2.2s ease-in-out infinite;
+        transform-origin: center;
+      }
+      @keyframes shadowScale {
+        0%, 100% { transform: scaleX(1); opacity: 0.45; }
+        50% { transform: scaleX(0.75); opacity: 0.2; }
+      }
+      @keyframes ringPulse {
         0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
         70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
         100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
-      }}
+      }
     </style>
     </head>
     <body>
       <div class="dock">
-        <!-- Expandable Chat & Auto Voice Console -->
-        <div id="chatDrawer" class="chat-drawer">
+        <!-- Expandable Chat & Auto Voice Drawer -->
+        <div id="chatDrawer" class="chat-drawer minimized">
           <div class="drawer-head">
             <div>
-              <div class="drawer-title">👶 Baby Omni AI • Live Copilot</div>
-              <div id="voiceStateLbl" class="drawer-sub">Watching {total_orders} Orders • ₹{net_profit:,.0f} Net Profit</div>
+              <div class="drawer-title">🤖 OmniBot AI • Auto Voice Copilot</div>
+              <div id="voiceStateLbl" class="drawer-sub">Ready • Watching All Orders & Profit</div>
             </div>
             <div class="head-actions">
               <button id="autoVoiceBtn" class="auto-pill" onclick="toggleAutoVoice()">🎙️ Auto Voice: OFF</button>
@@ -1138,10 +1191,7 @@ def render_floating_baby_human_copilot(
           </div>
 
           <div id="msgFeed" class="msg-feed">
-            <div class="b-msg">
-              👋 Namaste <strong>{html.escape(user['full_name'])}</strong>! Main <strong>Baby Omni</strong> hoon—aapke app par chal rahe saare orders aur profit ko dekh raha hoon.<br>
-              Mic dabakar bolein: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, <em>"Sab order pack karo"</em>, ya app ke baare mein kuch bhi poochein!
-            </div>
+            <div id="welcomeMsg" class="b-msg"></div>
           </div>
 
           <div class="quick-chips">
@@ -1149,6 +1199,7 @@ def render_floating_baby_human_copilot(
             <button class="chip" onclick="processCommand('4x6 slip download karo')">🖨️ Download Slip</button>
             <button class="chip" onclick="processCommand('Profit report download karo')">📄 Profit Report</button>
             <button class="chip" onclick="processCommand('Pending orders batao')">📦 Pending Orders</button>
+            <button class="chip" onclick="processCommand('Sab order pack karo')">✅ Sab Pack Karo</button>
             <button class="chip" onclick="processCommand('Ye app kya karta hai?')">ℹ️ App Guide</button>
           </div>
 
@@ -1159,94 +1210,110 @@ def render_floating_baby_human_copilot(
           </div>
         </div>
 
-        <!-- Cute Animated Mini Baby Human Launcher at Bottom Right -->
-        <div class="baby-launcher" onclick="toggleDrawer()">
-          <svg class="baby-float" width="56" height="58" viewBox="0 0 110 115" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <!-- Cute Baby Hair Curl -->
-            <path d="M55 12 C48 4, 62 2, 58 13 C64 7, 70 12, 60 17" stroke="#1E293B" stroke-width="3.5" stroke-linecap="round" fill="none"/>
-            <!-- Baby Ears -->
-            <circle cx="24" cy="48" r="7" fill="#FDBA74" stroke="#9A3412" stroke-width="1.5"/>
-            <circle cx="86" cy="48" r="7" fill="#FDBA74" stroke="#9A3412" stroke-width="1.5"/>
-            <!-- Baby Head -->
-            <circle cx="55" cy="46" r="30" fill="#FED7AA" stroke="#EA580C" stroke-width="2"/>
-            <!-- Rosy Cheeks -->
-            <ellipse cx="37" cy="53" rx="5.5" ry="3.2" fill="#FDA4AF" opacity="0.85"/>
-            <ellipse cx="73" cy="53" rx="5.5" ry="3.2" fill="#FDA4AF" opacity="0.85"/>
-            <!-- Blinking Expressive Baby Eyes -->
-            <g class="baby-eye">
-              <circle cx="43" cy="43" r="4.8" fill="#0F172A"/>
-              <circle cx="44.5" cy="41.5" r="1.7" fill="#FFFFFF"/>
+        <!-- Always-Moving 3D White & Cyan Floating Robot Launcher (Bottom-Left) -->
+        <div class="robot-launcher" onclick="toggleDrawer()" title="Tap to Open OmniBot AI Voice Assistant">
+          <svg class="robo-float" width="58" height="60" viewBox="0 0 120 126" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <radialGradient id="wSphere" cx="38%" cy="28%" r="68%">
+                <stop offset="0%" stop-color="#FFFFFF"/>
+                <stop offset="68%" stop-color="#E2E8F0"/>
+                <stop offset="100%" stop-color="#94A3B8"/>
+              </radialGradient>
+              <linearGradient id="ePod" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#93C5FD"/>
+                <stop offset="100%" stop-color="#2563EB"/>
+              </linearGradient>
+              <radialGradient id="vDark" cx="50%" cy="35%" r="65%">
+                <stop offset="0%" stop-color="#1E3A5F"/>
+                <stop offset="100%" stop-color="#09111E"/>
+              </radialGradient>
+            </defs>
+            <!-- Soft Hover Shadow -->
+            <ellipse class="robo-shadow" cx="60" cy="120" rx="22" ry="4" fill="#94A3B8"/>
+            <!-- Metallic Blue Ear Pods -->
+            <rect x="15" y="34" width="12" height="24" rx="6" fill="url(#ePod)" stroke="#60A5FA" stroke-width="1.2"/>
+            <rect x="93" y="34" width="12" height="24" rx="6" fill="url(#ePod)" stroke="#60A5FA" stroke-width="1.2"/>
+            <!-- Glossy White Spherical Head -->
+            <rect x="23" y="14" width="74" height="58" rx="28" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.5"/>
+            <!-- Dark Rounded Visor -->
+            <rect x="32" y="25" width="56" height="36" rx="15" fill="url(#vDark)" stroke="#38BDF8" stroke-width="1.6"/>
+            <!-- Glowing Cyan Eyes -->
+            <g class="robo-eye">
+              <circle cx="46" cy="42" r="5.2" fill="#22D3EE"/>
+              <circle cx="74" cy="42" r="5.2" fill="#22D3EE"/>
             </g>
-            <g class="baby-eye">
-              <circle cx="67" cy="43" r="4.8" fill="#0F172A"/>
-              <circle cx="68.5" cy="41.5" r="1.7" fill="#FFFFFF"/>
+            <!-- Glowing Cyan Smile -->
+            <path d="M53 50 Q60 56 67 50" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" fill="none"/>
+            <!-- Glowing Cyan Neck Ring -->
+            <ellipse cx="60" cy="73" rx="18" ry="4.5" fill="#38BDF8"/>
+            <!-- Left Arm -->
+            <path d="M35 79 C22 82, 18 95, 24 100 C29 103, 35 95, 38 88" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.2"/>
+            <!-- Right Waving Arm -->
+            <g class="robo-wave">
+              <path d="M84 82 C95 76, 102 64, 96 59 C91 56, 85 65, 81 74" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.2"/>
             </g>
-            <!-- Cute Happy Baby Smile -->
-            <path d="M47 56 Q55 64 63 56" stroke="#9A3412" stroke-width="2.8" stroke-linecap="round" fill="none"/>
-            <!-- Baby Onesie Suit (Royal Blue & White) -->
-            <path d="M32 76 C32 68, 78 68, 78 76 L82 102 C82 107, 28 107, 28 102 Z" fill="#2563EB" stroke="#1D4ED8" stroke-width="2"/>
-            <circle cx="55" cy="88" r="9" fill="#FFFFFF"/>
-            <text x="55" y="92" text-anchor="middle" font-size="10" font-weight="900" fill="#2563EB">AI</text>
-            <!-- Waving Baby Left Hand -->
-            <g class="baby-hand-wave">
-              <rect x="12" y="64" width="18" height="11" rx="5.5" fill="#FED7AA" stroke="#EA580C" stroke-width="1.5"/>
-            </g>
-            <!-- Right Baby Hand -->
-            <rect x="80" y="72" width="16" height="11" rx="5.5" fill="#FED7AA" stroke="#EA580C" stroke-width="1.5"/>
+            <!-- Glossy White Body & Stubby Feet -->
+            <path d="M37 75 C37 71, 83 71, 83 75 L84 96 C84 105, 76 114, 71 114 C67 114, 65 107, 62 107 L58 107 C55 107, 53 114, 49 114 C44 114, 36 105, 36 96 Z" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.5"/>
           </svg>
           <div>
-            <div style="font-size:13px;font-weight:900;color:#0F172A;line-height:1.15;">Baby Omni AI</div>
-            <div style="font-size:10.5px;font-weight:800;color:#059669;">● Voice & Auto-Action</div>
+            <div style="font-size:13px;font-weight:900;color:#0F172A;line-height:1.15;">OmniBot AI</div>
+            <div id="miniBadgeTxt" style="font-size:10.5px;font-weight:800;color:#059669;">● Tap & Speak</div>
           </div>
         </div>
       </div>
 
       <script>
-        const APP_DATA = {context_json};
+        const APP_DATA = __APP_DATA_JSON__;
         let autoVoiceEnabled = false;
         let recognition = null;
         let isSpeaking = false;
 
-        // If server just executed a Pack/Dispatch voice command, speak confirmation on load
-        window.addEventListener("DOMContentLoaded", () => {{
-          if (APP_DATA.lastServerReply) {{
+        window.addEventListener("DOMContentLoaded", () => {
+          document.getElementById("voiceStateLbl").innerText =
+            `Watching ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Net Profit`;
+          document.getElementById("welcomeMsg").innerHTML =
+            `👋 Namaste <strong>${APP_DATA.sellerName}</strong>! Main <strong>OmniBot AI</strong> hoon—aapke app ke saare orders (<strong>${APP_DATA.totalOrders}</strong>) aur net profit (<strong>₹${APP_DATA.netProfit}</strong>) ko live dekh raha hoon.<br>` +
+            `Mic dabakar bolein: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, <em>"Sab order pack karo"</em>, ya app ke baare mein kuch bhi poochein!`;
+
+          if (APP_DATA.lastServerReply) {
+            document.getElementById("chatDrawer").classList.remove("minimized");
             appendBotMsg(APP_DATA.lastServerReply);
             speakText(APP_DATA.lastServerReply);
-          }}
-        }});
+          }
+        });
 
-        function toggleDrawer() {{
+        function toggleDrawer() {
           const d = document.getElementById("chatDrawer");
           d.classList.toggle("minimized");
-        }}
+        }
 
-        function appendUserMsg(txt) {{
+        function appendUserMsg(txt) {
           const feed = document.getElementById("msgFeed");
           const div = document.createElement("div");
           div.className = "u-msg";
           div.innerText = txt;
           feed.appendChild(div);
           feed.scrollTop = feed.scrollHeight;
-        }}
+        }
 
-        function appendBotMsg(htmlTxt) {{
+        function appendBotMsg(htmlTxt) {
           const feed = document.getElementById("msgFeed");
           const div = document.createElement("div");
           div.className = "b-msg";
           div.innerHTML = htmlTxt;
           feed.appendChild(div);
           feed.scrollTop = feed.scrollHeight;
-        }}
+        }
 
-        function triggerBase64Download(b64Data, filename, mimeType) {{
+        function triggerBase64Download(b64Data, filename, mimeType) {
           if (!b64Data) return false;
           const byteChars = atob(b64Data);
           const byteNumbers = new Array(byteChars.length);
-          for (let i = 0; i < byteChars.length; i++) {{
+          for (let i = 0; i < byteChars.length; i++) {
             byteNumbers[i] = byteChars.charCodeAt(i);
-          }}
+          }
           const byteArray = new Uint8Array(byteNumbers);
-          const blob = new Blob([byteArray], {{ type: mimeType }});
+          const blob = new Blob([byteArray], { type: mimeType });
           const url = URL.createObjectURL(blob);
           const a = document.createElement("a");
           a.href = url;
@@ -1256,186 +1323,184 @@ def render_floating_baby_human_copilot(
           document.body.removeChild(a);
           setTimeout(() => URL.revokeObjectURL(url), 1500);
           return true;
-        }}
+        }
 
-        function speakText(rawText) {{
+        function speakText(rawText) {
           if (!("speechSynthesis" in window)) return;
           window.speechSynthesis.cancel();
           const clean = rawText.replace(/<[^>]*>/g, " ").replace(/[*#`_]/g, "").replace(/\s+/g, " ").trim();
           const utter = new SpeechSynthesisUtterance(clean);
           utter.lang = "en-IN";
-          utter.pitch = 1.18;
-          utter.rate = 1.04;
+          utter.pitch = 1.12;
+          utter.rate = 1.03;
           isSpeaking = true;
-          utter.onend = () => {{
+          utter.onend = () => {
             isSpeaking = false;
-            if (autoVoiceEnabled) {{
+            if (autoVoiceEnabled) {
               setTimeout(() => startSingleListen(), 400);
-            }}
-          }};
+            }
+          };
           window.speechSynthesis.speak(utter);
-        }}
+        }
 
-        function sendServerAction(cmd) {{
-          try {{
+        function sendServerAction(cmd) {
+          try {
             const url = new URL(window.top.location.href);
-            url.searchParams.set("baby_cmd", cmd);
+            url.searchParams.set("bot_cmd", cmd);
             window.top.location.href = url.toString();
-          }} catch (e) {{
+          } catch (e) {
             appendBotMsg("Action ready: " + cmd);
-          }}
-        }}
+          }
+        }
 
-        function sendTyped() {{
+        function sendTyped() {
           const inp = document.getElementById("chatInput");
           const val = inp.value.trim();
           if (!val) return;
           inp.value = "";
           processCommand(val);
-        }}
+        }
 
-        function processCommand(rawCmd) {{
+        function processCommand(rawCmd) {
           const cmd = rawCmd.trim();
           const low = cmd.toLowerCase();
+          document.getElementById("chatDrawer").classList.remove("minimized");
           appendUserMsg(cmd);
 
-          // 1. AUTO DOWNLOAD COMMANDS (4x6 Slip, Individual Order Slip, Profit Report)
-          if (low.includes("download") || low.includes("slip") || low.includes("label") || low.includes("report")) {{
-            if (low.includes("profit") || low.includes("hisab") || low.includes("report")) {{
+          // 1. AUTO DOWNLOAD COMMANDS
+          if (low.includes("download") || low.includes("slip") || low.includes("label") || low.includes("report")) {
+            if (low.includes("profit") || low.includes("hisab") || low.includes("report")) {
               triggerBase64Download(APP_DATA.profitReportB64, "OmniPack_Net_Profit_Report.html", "text/html");
-              const msg = `📄 <strong>Profit Report Downloaded!</strong> Aapka complete Net Profit (₹${{APP_DATA.netProfit}}) aur sales report download ho gaya hai.`;
+              const msg = `📄 <strong>Profit Report Downloaded!</strong> Aapka complete Net Profit (₹${APP_DATA.netProfit}) aur sales report download ho gaya hai.`;
               appendBotMsg(msg);
               speakText("Aapka net profit aur sales report download ho gaya hai.");
               return;
-            }}
-            // Check if a specific Order ID was spoken
-            for (const oid of APP_DATA.allOrderIds) {{
-              if (low.includes(oid.toLowerCase())) {{
+            }
+            for (const oid of APP_DATA.allOrderIds) {
+              if (low.includes(oid.toLowerCase())) {
                 const b64 = APP_DATA.individualSlipsB64[oid.toUpperCase()];
-                if (triggerBase64Download(b64, `Slip_4x6_${{oid}}.html`, "text/html")) {{
-                  const msg = `🖨️ <strong>4×6 Slip Downloaded!</strong> Order <strong>${{oid}}</strong> ki thermal shipping slip download ho gayi hai.`;
+                if (triggerBase64Download(b64, `Slip_4x6_${oid}.html`, "text/html")) {
+                  const msg = `🖨️ <strong>4×6 Slip Downloaded!</strong> Order <strong>${oid}</strong> ki thermal shipping slip download ho gayi hai.`;
                   appendBotMsg(msg);
-                  speakText(`Order ${{oid}} ki 4 by 6 shipping slip download ho gayi hai.`);
+                  speakText(`Order ${oid} ki 4 by 6 shipping slip download ho gayi hai.`);
                   return;
-                }}
-              }}
-            }}
-            // Otherwise download Bulk 4x6 Slips
-            if (triggerBase64Download(APP_DATA.bulkSlipB64, "OmniPack_Bulk_4x6_Slips.html", "text/html")) {{
+                }
+              }
+            }
+            if (triggerBase64Download(APP_DATA.bulkSlipB64, "OmniPack_Bulk_4x6_Slips.html", "text/html")) {
               const msg = `🖨️ <strong>Bulk 4×6 Thermal Slips Downloaded!</strong> Sabhi pending orders ki printing slip download ho gayi hai.`;
               appendBotMsg(msg);
               speakText("Sabhi pending orders ki 4 by 6 thermal shipping slip download ho gayi hai.");
-            }} else {{
+            } else {
               const msg = "Abhi download ke liye koi order available nahi hai.";
               appendBotMsg(msg);
               speakText(msg);
-            }}
+            }
             return;
-          }}
+          }
 
-          // 2. LIVE ORDER PACK / DISPATCH / SIMULATE MUTATIONS
-          if (low.includes("pack") || low.includes("dispatch") || low.includes("naya order") || low.includes("simulate")) {{
+          // 2. LIVE ORDER PACK / DISPATCH / SIMULATE
+          if (low.includes("pack") || low.includes("dispatch") || low.includes("naya order") || low.includes("simulate")) {
             const hasOid = APP_DATA.allOrderIds.some(oid => low.includes(oid.toLowerCase()));
             const isBulkPack = (low.includes("sab") || low.includes("all")) && low.includes("pack");
             const isSim = low.includes("naya order") || low.includes("simulate");
-            if (hasOid || isBulkPack || isSim) {{
+            if (hasOid || isBulkPack || isSim) {
               appendBotMsg("⚡ <strong>Executing Voice Command...</strong> Sabhi connected phones par status update kar raha hoon...");
               sendServerAction(cmd);
               return;
-            }}
-          }}
+            }
+          }
 
           // 3. PROFIT NIKALNA & CHANNEL BREAKDOWN
-          if (low.includes("profit") || low.includes("munafa") || low.includes("kamai") || low.includes("hisab") || low.includes("sales")) {{
+          if (low.includes("profit") || low.includes("munafa") || low.includes("kamai") || low.includes("hisab") || low.includes("sales")) {
             let chLines = "";
-            for (const [plat, info] of Object.entries(APP_DATA.channelProfits)) {{
-              chLines += `<br>• <strong>${{plat}}:</strong> ₹${{info.profit}} profit (${{info.orders}} orders)`;
-            }}
-            const msg = `💰 <strong>Live Profit Calculation (${{APP_DATA.storeName}}):</strong><br>` +
-              `• Gross Sales: <strong>₹${{APP_DATA.grossSales}}</strong><br>` +
-              `• Fees + GST + Pack: <strong>₹${{APP_DATA.totalFees}}</strong><br>` +
-              `• <strong>Asli Net Profit: ₹${{APP_DATA.netProfit}}</strong>` + chLines;
+            for (const [plat, info] of Object.entries(APP_DATA.channelProfits)) {
+              chLines += `<br>• <strong>${plat}:</strong> ₹${info.profit} profit (${info.orders} orders)`;
+            }
+            const msg = `💰 <strong>Live Profit Calculation (${APP_DATA.storeName}):</strong><br>` +
+              `• Gross Sales: <strong>₹${APP_DATA.grossSales}</strong><br>` +
+              `• Fees + GST + Pack: <strong>₹${APP_DATA.totalFees}</strong><br>` +
+              `• <strong>Asli Net Profit: ₹${APP_DATA.netProfit}</strong>` + chLines;
             appendBotMsg(msg);
-            speakText(`Aapki total gross sales ${{APP_DATA.grossSales}} rupaye hai, aur sabhi fees aur GST katne ke baad asli net profit ${{APP_DATA.netProfit}} rupaye bacha hai.`);
+            speakText(`Aapki total gross sales ${APP_DATA.grossSales} rupaye hai, aur sabhi fees aur GST katne ke baad asli net profit ${APP_DATA.netProfit} rupaye bacha hai.`);
             return;
-          }}
+          }
 
           // 4. PENDING ORDERS & RTO CHECK
-          if (low.includes("pending") || low.includes("order") || low.includes("baki")) {{
-            if (APP_DATA.pendingCount === 0) {{
+          if (low.includes("pending") || low.includes("order") || low.includes("baki")) {
+            if (APP_DATA.pendingCount === 0) {
               const msg = "✅ Abhi koi pending order nahi hai, saare orders pack ya dispatch ho chuke hain!";
               appendBotMsg(msg);
               speakText(msg);
-            }} else {{
-              const listStr = APP_DATA.pendingOrders.map(o => `• <strong>${{o.order_id}}</strong> (${{o.platform}}) - ${{o.product}} ×${{o.qty}}`).join("<br>");
-              const msg = `📦 <strong>Total ${{APP_DATA.pendingCount}} Pending Orders:</strong><br>${{listStr}}<br><em>"Sab order pack karo"</em> bol kar ek saath pack kar sakte hain!`;
+            } else {
+              const listStr = APP_DATA.pendingOrders.map(o => `• <strong>${o.order_id}</strong> (${o.platform}) - ${o.product} ×${o.qty}`).join("<br>");
+              const msg = `📦 <strong>Total ${APP_DATA.pendingCount} Pending Orders:</strong><br>${listStr}<br><em>"Sab order pack karo"</em> bol kar ek saath pack kar sakte hain!`;
               appendBotMsg(msg);
-              speakText(`Abhi ${{APP_DATA.pendingCount}} orders packing ke liye pending hain. Aap sab order pack karo bol kar unhe pack kar sakte hain.`);
-            }}
+              speakText(`Abhi ${APP_DATA.pendingCount} orders packing ke liye pending hain. Aap sab order pack karo bol kar unhe pack kar sakte hain.`);
+            }
             return;
-          }}
+          }
 
-          if (low.includes("rto") || low.includes("risk") || low.includes("cod")) {{
+          if (low.includes("rto") || low.includes("risk") || low.includes("cod")) {
             const msg = APP_DATA.highRtoOrders.length
-              ? `⚠️ <strong>High-RTO COD Alert:</strong> Order <strong>${{APP_DATA.highRtoOrders.join(", ")}}</strong> par high return risk hai. Slip print karne se pehle customer ko call confirm karein.`
+              ? `⚠️ <strong>High-RTO COD Alert:</strong> Order <strong>${APP_DATA.highRtoOrders.join(", ")}</strong> par high return risk hai. Slip print karne se pehle customer ko call confirm karein.`
               : "🛡️ Abhi koi High-RTO risk order nahi hai.";
             appendBotMsg(msg);
-            speakText(APP_DATA.highRtoOrders.length ? `Order ${{APP_DATA.highRtoOrders.join(" aur ")}} par high R T O risk hai, customer ko call karke confirm karein.` : "Abhi koi high R T O order nahi hai.");
+            speakText(APP_DATA.highRtoOrders.length ? `Order ${APP_DATA.highRtoOrders.join(" aur ")} par high R T O risk hai, customer ko call karke confirm karein.` : "Abhi koi high R T O order nahi hai.");
             return;
-          }}
+          }
 
-          if (low.includes("stock") || low.includes("inventory") || low.includes("low")) {{
+          if (low.includes("stock") || low.includes("inventory") || low.includes("low")) {
             const msg = APP_DATA.lowStockSkus.length
-              ? "🔴 <strong>Low Stock Alert:</strong> " + APP_DATA.lowStockSkus.map(s => `${{s.name}} (${{s.sku}}): sirf ${{s.qty}} bache hain`).join(", ")
+              ? "🔴 <strong>Low Stock Alert:</strong> " + APP_DATA.lowStockSkus.map(s => `${s.name} (${s.sku}): sirf ${s.qty} bache hain`).join(", ")
               : "🟢 Sabhi products ka stock healthy hai!";
             appendBotMsg(msg);
             speakText(msg);
             return;
-          }}
+          }
 
-          // 5. FULL APP KNOWLEDGE BASE (ABOUT THE APP & FEATURES)
-          if (low.includes("app") || low.includes("kya hai") || low.includes("kaise") || low.includes("gmail") || low.includes("parser") || low.includes("vault") || low.includes("phone")) {{
+          // 5. FULL APP KNOWLEDGE BASE
+          if (low.includes("app") || low.includes("kya hai") || low.includes("kaise") || low.includes("gmail") || low.includes("parser") || low.includes("vault") || low.includes("phone")) {
             const msg = `🤖 <strong>OmniPack AI Complete App Guide:</strong><br>` +
               `1. <strong>Gmail Order Parser:</strong> Amazon, Flipkart, Meesho ke order emails se auto order card banata hai.<br>` +
-              `2. <strong>Multi-Phone Sync:</strong> Owner, Packing aur Dispatch ke ${{APP_DATA.connectedPhones.length}} phones ek saath live sync rehte hain.<br>` +
+              `2. <strong>Multi-Phone Sync:</strong> Owner, Packing aur Dispatch ke ${APP_DATA.connectedPhones.length} phones ek saath live sync rehte hain.<br>` +
               `3. <strong>4×6 Thermal Slips:</strong> Ek click ya voice command se ready shipping slip download hoti hai.<br>` +
               `4. <strong>Return-Fraud Vault:</strong> Packing photo/video save karke fake return claims se bachata hai.`;
             appendBotMsg(msg);
             speakText("OmniPack AI ek multi-phone e-commerce order sync app hai jo Gmail se Amazon, Flipkart aur Meesho ke orders nikalta hai, 4 by 6 shipping slip download karta hai, asli net profit batata hai, aur return fraud se bachata hai.");
             return;
-          }}
+          }
 
-          // Default Helpful Reply
-          const fallback = `👶 Main aapki sun raha hoon! Abhi store mein <strong>${{APP_DATA.totalOrders}} orders</strong> hain aur net profit <strong>₹${{APP_DATA.netProfit}}</strong> hai. Aap bol sakte hain: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, ya <em>"Sab order pack karo"</em>.`;
+          const fallback = `🤖 Main aapki sun raha hoon! Abhi store mein <strong>${APP_DATA.totalOrders} orders</strong> hain aur net profit <strong>₹${APP_DATA.netProfit}</strong> hai. Aap bol sakte hain: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, ya <em>"Sab order pack karo"</em>.`;
           appendBotMsg(fallback);
-          speakText(`Abhi store mein ${{APP_DATA.totalOrders}} orders hain aur net profit ${{APP_DATA.netProfit}} rupaye hai. Aap profit nikalo, slip download karo, ya sab order pack karo bol sakte hain.`);
-        }}
+          speakText(`Abhi store mein ${APP_DATA.totalOrders} orders hain aur net profit ${APP_DATA.netProfit} rupaye hai. Aap profit nikalo, slip download karo, ya sab order pack karo bol sakte hain.`);
+        }
 
-        function toggleAutoVoice() {{
+        function toggleAutoVoice() {
           autoVoiceEnabled = !autoVoiceEnabled;
           const btn = document.getElementById("autoVoiceBtn");
-          if (autoVoiceEnabled) {{
+          if (autoVoiceEnabled) {
             btn.classList.add("active");
             btn.innerText = "🎙️ Auto Voice: ON";
             startSingleListen();
-          }} else {{
+          } else {
             btn.classList.remove("active");
             btn.innerText = "🎙️ Auto Voice: OFF";
-            if (recognition) {{ recognition.stop(); recognition = null; }}
-          }}
-        }}
+            if (recognition) { recognition.stop(); recognition = null; }
+          }
+        }
 
-        function startSingleListen() {{
+        function startSingleListen() {
           const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-          if (!SpeechRec) {{
+          if (!SpeechRec) {
             appendBotMsg("Voice recognition ke liye Chrome ya Android browser use karein, ya neeche type karein.");
             return;
-          }}
+          }
           if (isSpeaking) return;
-          if (recognition) {{
-            try {{ recognition.stop(); }} catch(e) {{}}
+          if (recognition) {
+            try { recognition.stop(); } catch(e) {}
             recognition = null;
-          }}
+          }
 
           recognition = new SpeechRec();
           recognition.lang = "en-IN";
@@ -1447,43 +1512,45 @@ def render_floating_baby_human_copilot(
           micBtn.classList.add("listening");
           stateLbl.innerText = "🔴 Listening... Bolein (Profit / Download / Pack)...";
 
-          recognition.onresult = (event) => {{
+          recognition.onresult = (event) => {
             const transcript = event.results[0][0].transcript;
             micBtn.classList.remove("listening");
-            stateLbl.innerText = `Watching ${{APP_DATA.totalOrders}} Orders • ₹${{APP_DATA.netProfit}} Net Profit`;
+            stateLbl.innerText = `Watching ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Net Profit`;
             processCommand(transcript);
-          }};
+          };
 
-          recognition.onerror = (e) => {{
+          recognition.onerror = (e) => {
             micBtn.classList.remove("listening");
-            stateLbl.innerText = `Watching ${{APP_DATA.totalOrders}} Orders • ₹${{APP_DATA.netProfit}} Net Profit`;
+            stateLbl.innerText = `Watching ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Net Profit`;
             recognition = null;
-            if (autoVoiceEnabled && e.error === "no-speech") {{
+            if (autoVoiceEnabled && e.error === "no-speech") {
               setTimeout(() => startSingleListen(), 500);
-            }}
-          }};
+            }
+          };
 
-          recognition.onend = () => {{
+          recognition.onend = () => {
             micBtn.classList.remove("listening");
             recognition = null;
-            if (autoVoiceEnabled && !isSpeaking) {{
+            if (autoVoiceEnabled && !isSpeaking) {
               setTimeout(() => startSingleListen(), 600);
-            }}
-          }};
+            }
+          };
 
-          try {{
+          try {
             recognition.start();
-          }} catch (err) {{}}
-        }}
+          } catch (err) {}
+        }
       </script>
     </body>
     </html>
     """
-    components.html(baby_widget_html, height=490)
+
+    final_widget_html = robot_widget_template.replace("__APP_DATA_JSON__", context_json)
+    components.html(final_widget_html, height=468)
 
 
 # ==============================================================================
-# CRISP LIGHT EXECUTIVE CSS (ROYAL SAPPHIRE BLUE + MINT EMERALD + PURE WHITE)
+# CRISP LIGHT EXECUTIVE CSS (OVERRIDES DARK MODE ON ALL INPUTS & ALERTS)
 # ==============================================================================
 def inject_custom_css():
     render_html("""
@@ -1492,8 +1559,8 @@ def inject_custom_css():
             background:
                 radial-gradient(circle at 12% 8%, rgba(37, 99, 235, 0.08) 0%, transparent 40%),
                 radial-gradient(circle at 88% 12%, rgba(16, 185, 129, 0.08) 0%, transparent 40%),
-                linear-gradient(180deg, #F1F5F9 0%, #E2E8F0 100%);
-            color: #0F172A;
+                linear-gradient(180deg, #F1F5F9 0%, #E2E8F0 100%) !important;
+            color: #0F172A !important;
             font-weight: 600;
         }
 
@@ -1506,6 +1573,42 @@ def inject_custom_css():
             font-weight: 800 !important;
         }
 
+        /* Force Crisp Light Surfaces on Native Streamlit Inputs, Selectboxes & TextAreas */
+        div[data-baseweb="select"] > div,
+        div[data-baseweb="input"] > div,
+        div[data-baseweb="textarea"] > div,
+        input, textarea {
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+            border-color: #CBD5E1 !important;
+            border-radius: 10px !important;
+            font-weight: 700 !important;
+        }
+
+        /* Force Crisp Light Surfaces on Streamlit Alerts (st.info / st.success / st.warning) */
+        div[data-testid="stAlert"] {
+            background-color: #EFF6FF !important;
+            border: 1.5px solid #93C5FD !important;
+            border-radius: 12px !important;
+        }
+        div[data-testid="stAlert"] p, div[data-testid="stAlert"] div {
+            color: #1E3A8A !important;
+            font-weight: 700 !important;
+        }
+
+        /* Force Clean Light Expanders */
+        details[data-testid="stExpander"] {
+            background-color: #FFFFFF !important;
+            border: 1.5px solid #CBD5E1 !important;
+            border-radius: 14px !important;
+        }
+        details[data-testid="stExpander"] summary span,
+        details[data-testid="stExpander"] summary p {
+            color: #0F172A !important;
+            font-weight: 800 !important;
+        }
+
+        /* Primary Sapphire Buttons */
         .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
             background: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%) !important;
             color: #FFFFFF !important;
@@ -1527,12 +1630,40 @@ def inject_custom_css():
             box-shadow: 0 8px 18px rgba(37, 99, 235, 0.35) !important;
         }
 
+        /* Sidebar Light Theme */
         section[data-testid="stSidebar"] {
-            background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
+            background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%) !important;
             border-right: 1.5px solid #CBD5E1;
             box-shadow: 4px 0 20px rgba(15, 23, 42, 0.06);
         }
 
+        /* Sidebar Robot Animation Keyframes */
+        .bot-float-anim {
+            animation: sideBotFloat 2.2s ease-in-out infinite;
+            transform-origin: center bottom;
+        }
+        @keyframes sideBotFloat {
+            0%, 100% { transform: translateY(0px) rotate(0deg); }
+            50% { transform: translateY(-5px) rotate(-2deg); }
+        }
+        .bot-wave-arm {
+            transform-origin: 82px 74px;
+            animation: sideBotWave 1.4s ease-in-out infinite;
+        }
+        @keyframes sideBotWave {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-22deg); }
+        }
+        .bot-eye-blink {
+            transform-origin: center;
+            animation: sideBotBlink 3.2s infinite;
+        }
+        @keyframes sideBotBlink {
+            0%, 46%, 50%, 100% { transform: scaleY(1); }
+            48% { transform: scaleY(0.12); }
+        }
+
+        /* Tabs Bar */
         button[data-baseweb="tab"] {
             font-weight: 800 !important;
             font-size: 0.90rem !important;
@@ -1543,6 +1674,7 @@ def inject_custom_css():
             border-bottom-color: #2563EB !important;
         }
 
+        /* Hero Header */
         .hero-header {
             background: #FFFFFF;
             border: 1.5px solid #DBEAFE;
@@ -1610,6 +1742,7 @@ def inject_custom_css():
             font-weight: 800;
         }
 
+        /* KPI Cards */
         .kpi-card {
             background: #FFFFFF;
             border: 1.5px solid #E2E8F0;
@@ -1637,6 +1770,7 @@ def inject_custom_css():
         .kpi-label { font-size: 0.84rem; color: #334155; font-weight: 800; margin-top: 4px; }
         .kpi-delta { font-size: 0.78rem; color: #059669; font-weight: 700; margin-top: 4px; line-height: 1.3; }
 
+        /* Order Cards */
         .order-card {
             background: #FFFFFF;
             border: 1.5px solid #E2E8F0;
@@ -1679,12 +1813,12 @@ def inject_custom_css():
         .b-rto-high { background: #FEF3C7; color: #B45309; border: 1px solid #F59E0B; }
         .b-status { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; }
 
+        /* Promo Banner (Fixed White Pill Text Visibility) */
         .promo-banner {
             margin-top: 26px;
             background: linear-gradient(135deg, #2563EB 0%, #4F46E5 65%, #0EA5E9 100%);
             border-radius: 20px;
             padding: 18px 24px;
-            color: #FFFFFF;
             box-shadow: 0 12px 26px rgba(37, 99, 235, 0.25);
             display: flex;
             flex-wrap: wrap;
@@ -1692,13 +1826,10 @@ def inject_custom_css():
             align-items: center;
             gap: 12px;
         }
-        .promo-banner div, .promo-banner strong, .promo-banner span {
-            color: #FFFFFF !important;
-        }
 
         .custom-footer {
             margin-top: 14px;
-            margin-bottom: 70px;
+            margin-bottom: 72px;
             background: #FFFFFF;
             border: 1.5px solid #CBD5E1;
             border-radius: 18px;
@@ -1739,7 +1870,7 @@ def render_header(active_devices: int = 3):
                 <div>{logo_svg}</div>
                 <div>
                     <div class="brand-title">OmniPack <span>AI</span></div>
-                    <div class="brand-sub">Multi-Channel Order Sync • Gmail Order Parser • Baby Omni Voice Copilot</div>
+                    <div class="brand-sub">Multi-Channel Order Sync • Gmail Order Parser • Left-Side 3D Voice Copilot</div>
                 </div>
             </div>
             <div class="pill-row">
@@ -1757,14 +1888,14 @@ def render_footer():
     render_html("""
         <div class="promo-banner">
             <div style="display:flex;align-items:center;gap:14px;">
-                <div style="font-size:2rem;">📈</div>
+                <div style="font-size:2rem;color:#FFFFFF;">📈</div>
                 <div>
-                    <div style="font-size:1.18rem;font-weight:900;">Grow Your Business with OmniPack AI</div>
-                    <div style="font-size:0.86rem;opacity:0.95;">Smart • Fast • Reliable — Gmail Auto-Parser + Baby Omni Voice Control</div>
+                    <div style="font-size:1.18rem;font-weight:900;color:#FFFFFF;">Grow Your Business with OmniPack AI</div>
+                    <div style="font-size:0.86rem;color:#E0F2FE;font-weight:700;">Smart • Fast • Reliable — Gmail Auto-Parser + Voice Auto-Action Robot</div>
                 </div>
             </div>
-            <div style="background:#FFFFFF;color:#2563EB !important;padding:8px 16px;border-radius:999px;font-weight:900;font-size:0.85rem;">
-                Active Seller Suite 2026 ✓
+            <div style="background:#FFFFFF;color:#2563EB;padding:8px 16px;border-radius:999px;font-weight:900;font-size:0.85rem;box-shadow:0 4px 10px rgba(0,0,0,0.12);">
+                ✓ Active Seller Suite 2026
             </div>
         </div>
         <div class="custom-footer">
@@ -1774,7 +1905,7 @@ def render_footer():
                     <span>© 2026 OmniPack Technologies. All Rights Reserved.</span>
                 </div>
                 <div class="footer-badges">
-                    <span>👶 Baby Omni Voice AI</span>
+                    <span>🤖 Left-Side 3D Voice Robot</span>
                     <span>📧 Gmail Order Parser</span>
                     <span>🔒 PBKDF2-SHA256 Encrypted</span>
                 </div>
@@ -1854,11 +1985,11 @@ def render_auth_screen():
                     <strong style="color:#0F172A;">Amazon, Flipkart, Meesho, and Website order emails</strong> via Gmail Parser and pushes
                     an instant card with <strong style="color:#2563EB;">Product Photo</strong>,
                     <strong style="color:#2563EB;">Ready 4×6 Shipping Slip</strong>, <strong style="color:#059669;">Net Profit</strong>, and
-                    <strong style="color:#2563EB;">Baby Omni Voice AI</strong> across every connected phone.
+                    <strong style="color:#2563EB;">OmniBot Voice AI</strong> across every connected phone.
                 </p>
                 <ul style="color:#1E293B;line-height:2;font-size:0.94rem;">
                     <li><strong style="color:#2563EB;">Gmail Auto-Order Parser:</strong> Automatically converts order emails into live packing cards.</li>
-                    <li><strong style="color:#2563EB;">Baby Omni Voice Copilot:</strong> Speak hands-free to calculate profit, download slips, or pack orders.</li>
+                    <li><strong style="color:#2563EB;">Left-Side 3D Voice Robot:</strong> Speak hands-free to calculate profit, download slips, or pack orders.</li>
                     <li><strong style="color:#2563EB;">Multi-Phone Team Sync:</strong> When one phone marks an order <em>Packed</em>, every phone updates instantly.</li>
                     <li><strong style="color:#2563EB;">Return-Fraud Proof Vault:</strong> Save barcode-linked packing photos & videos before courier handover.</li>
                 </ul>
@@ -2041,24 +2172,24 @@ def render_workspace():
     active_device_names = [d[1] for d in devices] if devices else ["Phone #1 • Owner Master"]
     default_phone = st.session_state.get("selected_phone", active_device_names[0])
 
-    # Handle Server-Side Voice Actions triggered by Bottom-Right Baby Human Copilot
+    # Handle Server-Side Voice Actions triggered by Left-Side 3D Robot Copilot
     last_action_feedback = ""
     try:
-        baby_cmd = st.query_params.get("baby_cmd")
+        bot_cmd = st.query_params.get("bot_cmd")
     except Exception:
-        baby_cmd = None
+        bot_cmd = None
 
-    if baby_cmd:
-        clean_cmd = str(baby_cmd).strip()
+    if bot_cmd:
+        clean_cmd = str(bot_cmd).strip()
         try:
-            del st.query_params["baby_cmd"]
+            del st.query_params["bot_cmd"]
         except Exception:
             pass
         if clean_cmd:
-            last_action_feedback = execute_baby_server_command(clean_cmd, default_phone)
+            last_action_feedback = execute_robot_server_command(clean_cmd, default_phone)
 
     # --------------------------------------------------------------------------
-    # SIDEBAR: BRAND + MULTI-PHONE SYNC + GMAIL PARSER INFO
+    # SIDEBAR: BRAND + MOVING 3D ROBOT BADGE + MULTI-PHONE SYNC
     # --------------------------------------------------------------------------
     with st.sidebar:
         render_html(f"""
@@ -2067,6 +2198,18 @@ def render_workspace():
                 <div>
                     <div style="font-weight:900;font-size:1.18rem;color:#0F172A;">OmniPack <span style="color:#2563EB;">AI</span></div>
                     <div style="font-size:0.80rem;font-weight:800;color:#475569;">{html.escape(user['store_name'])}</div>
+                </div>
+            </div>
+        """)
+
+        # Animated 3D Glossy White-Cyan Robot inside Left Sidebar as well
+        render_html(f"""
+            <div style="display:flex;align-items:center;gap:10px;background:#F8FAFC;border:1.5px solid #93C5FD;border-radius:16px;padding:8px 10px;margin-bottom:10px;">
+                {get_glossy_3d_robot_svg(58)}
+                <div>
+                    <div style="font-size:0.92rem;font-weight:900;color:#2563EB;">OmniBot 3D Voice</div>
+                    <div style="font-size:0.75rem;color:#059669;font-weight:800;">● Active on Bottom-Left</div>
+                    <div style="font-size:0.72rem;color:#475569;">Speak to download slips, pack orders & check profit</div>
                 </div>
             </div>
         """)
@@ -2096,14 +2239,6 @@ def render_workspace():
                     <span style="color:#334155;font-weight:700;">{html.escape(d[2])} • {html.escape(d[3])}</span>
                 </div>
             """)
-
-        st.markdown("---")
-        render_html("""
-            <div style="background:#EFF6FF;border:1.5px solid #93C5FD;border-radius:12px;padding:10px;font-size:0.79rem;">
-                <strong style="color:#1D4ED8 !important;">👶 Baby Omni Voice Copilot</strong><br>
-                <span style="color:#334155;">Bottom-right mini baby human watches live orders & executes voice commands automatically!</span>
-            </div>
-        """)
 
         st.markdown("---")
         if st.button("🚪 Sign Out", use_container_width=True):
@@ -2692,7 +2827,7 @@ def render_workspace():
                 **Amazon, Flipkart, Meesho, and Direct-to-Consumer (D2C) websites** without requiring complex marketplace developer APIs.
 
                 **Core Mission:**
-                - **Baby Omni Voice Copilot:** Bottom-right floating mini baby human AI watches live orders, answers app questions, calculates profit, downloads 4×6 slips, and updates packing statuses automatically via voice commands.
+                - **Left-Side 3D Voice Copilot (OmniBot AI):** Floating white-and-cyan 3D robot watches live orders, answers app questions, calculates profit, downloads 4×6 slips/reports, and updates packing statuses automatically via voice commands.
                 - **Gmail Order Email Parser:** Automatically converts order confirmation emails into visual packing alerts across all connected phones.
                 - **Eliminate Packing Mistakes:** Every incoming order alert displays the exact product visual, SKU, color/size variant, and a print-ready 4×6 thermal shipping label.
                 - **Protect Seller Margins:** Built-in net-profit calculation, high-RTO COD risk detection, and timestamped packing video/photo logs safeguard sellers against false returns.
@@ -2760,8 +2895,8 @@ def render_workspace():
 
     render_footer()
 
-    # Render Always-Active Bottom-Right Floating Mini Baby Human Voice Copilot
-    render_floating_baby_human_copilot(
+    # Render Always-Active Bottom-Left Floating Glossy 3D White-Cyan Robot Copilot
+    render_floating_left_robot_copilot(
         user=user,
         orders_df=orders_df,
         inv_df=inv_df,
