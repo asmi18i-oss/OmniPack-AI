@@ -18,7 +18,7 @@ import pandas as pd
 # PAGE CONFIGURATION (Must be first Streamlit call)
 # ==============================================================================
 st.set_page_config(
-    page_title="OmniPack AI | Multi-Channel Order Sync, Gmail Parser & Voice Robot",
+    page_title="OmniPack AI | Multi-Channel Order Sync, Parser & 3D Voice Copilot",
     page_icon="🤖",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -72,7 +72,22 @@ def password_strength(password: str) -> tuple[str, str]:
     return "Strong", "#059669"
 
 
+def ensure_user_workspace(user_id: int):
+    """Ensures every newly logged-in user ID has their own isolated terminal."""
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM devices WHERE user_id = ?", (user_id,))
+        if cur.fetchone()[0] == 0:
+            now_t = datetime.now().strftime("%H:%M:%S")
+            cur.execute(
+                "INSERT INTO devices (user_id, device_name, role, phone_model, status, last_ping) VALUES (?, ?, ?, ?, ?, ?)",
+                (user_id, "Phone #1 • Owner Master", "Admin & Live Order Alerts", "Android / Web • Online", "Online", now_t),
+            )
+            conn.commit()
+
+
 def create_persistent_session(user_dict: dict):
+    ensure_user_workspace(user_dict["id"])
     token = secrets.token_urlsafe(32)
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         conn.execute(
@@ -111,6 +126,7 @@ def restore_persistent_session():
         )
         row = cur.fetchone()
     if row:
+        ensure_user_workspace(row[0])
         st.session_state["user"] = {
             "id": row[0],
             "full_name": row[1],
@@ -141,7 +157,7 @@ def logout_persistent_session():
 
 
 # ==============================================================================
-# DATABASE INITIALIZATION & SEED DATA (Race-Condition & Integrity-Error Safe)
+# DATABASE INITIALIZATION & PER-USER DATA ISOLATION MIGRATION
 # ==============================================================================
 @st.cache_resource
 def init_db() -> bool:
@@ -165,8 +181,8 @@ def init_db() -> bool:
         """)
 
         cur.execute("PRAGMA table_info(users)")
-        cols = [r[1] for r in cur.fetchall()]
-        if "auth_provider" not in cols:
+        u_cols = [r[1] for r in cur.fetchall()]
+        if "auth_provider" not in u_cols:
             cur.execute("ALTER TABLE users ADD COLUMN auth_provider TEXT DEFAULT 'email'")
 
         cur.execute("""
@@ -177,54 +193,154 @@ def init_db() -> bool:
             )
         """)
 
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                order_id TEXT UNIQUE NOT NULL,
-                awb_number TEXT NOT NULL,
-                platform TEXT NOT NULL,
-                sku TEXT NOT NULL,
-                product_name TEXT NOT NULL,
-                variant TEXT NOT NULL,
-                icon_type TEXT NOT NULL,
-                qty INTEGER NOT NULL,
-                customer_name TEXT NOT NULL,
-                city TEXT NOT NULL,
-                pincode TEXT NOT NULL,
-                payment_mode TEXT NOT NULL,
-                selling_price REAL NOT NULL,
-                product_cost REAL NOT NULL,
-                packaging_cost REAL NOT NULL,
-                platform_fee REAL NOT NULL,
-                gst_amount REAL NOT NULL,
-                rto_risk TEXT NOT NULL,
-                status TEXT NOT NULL,
-                packed_by TEXT NOT NULL,
-                proof_recorded INTEGER DEFAULT 0,
-                created_at TEXT NOT NULL
-            )
-        """)
+        # Migrate orders table to strict per-user isolation (user_id) if upgrading
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='orders'")
+        if cur.fetchone():
+            cur.execute("PRAGMA table_info(orders)")
+            o_cols = [r[1] for r in cur.fetchall()]
+            if "user_id" not in o_cols:
+                cur.execute("ALTER TABLE orders RENAME TO orders_legacy")
+                cur.execute("""
+                    CREATE TABLE orders (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL DEFAULT 1,
+                        order_id TEXT NOT NULL,
+                        awb_number TEXT NOT NULL,
+                        platform TEXT NOT NULL,
+                        sku TEXT NOT NULL,
+                        product_name TEXT NOT NULL,
+                        variant TEXT NOT NULL,
+                        icon_type TEXT NOT NULL,
+                        qty INTEGER NOT NULL,
+                        customer_name TEXT NOT NULL,
+                        city TEXT NOT NULL,
+                        pincode TEXT NOT NULL,
+                        payment_mode TEXT NOT NULL,
+                        selling_price REAL NOT NULL,
+                        product_cost REAL NOT NULL,
+                        packaging_cost REAL NOT NULL,
+                        platform_fee REAL NOT NULL,
+                        gst_amount REAL NOT NULL,
+                        rto_risk TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        packed_by TEXT NOT NULL,
+                        proof_recorded INTEGER DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(user_id, order_id)
+                    )
+                """)
+                cur.execute("""
+                    INSERT OR IGNORE INTO orders (
+                        user_id, order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                        qty, customer_name, city, pincode, payment_mode, selling_price,
+                        product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
+                        status, packed_by, proof_recorded, created_at
+                    )
+                    SELECT 1, order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                        qty, customer_name, city, pincode, payment_mode, selling_price,
+                        product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
+                        status, packed_by, proof_recorded, created_at
+                    FROM orders_legacy
+                """)
+                cur.execute("DROP TABLE orders_legacy")
+        else:
+            cur.execute("""
+                CREATE TABLE orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL DEFAULT 1,
+                    order_id TEXT NOT NULL,
+                    awb_number TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    sku TEXT NOT NULL,
+                    product_name TEXT NOT NULL,
+                    variant TEXT NOT NULL,
+                    icon_type TEXT NOT NULL,
+                    qty INTEGER NOT NULL,
+                    customer_name TEXT NOT NULL,
+                    city TEXT NOT NULL,
+                    pincode TEXT NOT NULL,
+                    payment_mode TEXT NOT NULL,
+                    selling_price REAL NOT NULL,
+                    product_cost REAL NOT NULL,
+                    packaging_cost REAL NOT NULL,
+                    platform_fee REAL NOT NULL,
+                    gst_amount REAL NOT NULL,
+                    rto_risk TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    packed_by TEXT NOT NULL,
+                    proof_recorded INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(user_id, order_id)
+                )
+            """)
 
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS inventory (
-                sku TEXT PRIMARY KEY,
-                product_name TEXT NOT NULL,
-                variant TEXT NOT NULL,
-                icon_type TEXT NOT NULL,
-                stock_qty INTEGER NOT NULL,
-                unit_cost REAL NOT NULL,
-                selling_price REAL NOT NULL,
-                amazon_active INTEGER DEFAULT 1,
-                flipkart_active INTEGER DEFAULT 1,
-                meesho_active INTEGER DEFAULT 1,
-                web_active INTEGER DEFAULT 1,
-                last_synced TEXT NOT NULL
-            )
-        """)
+        # Migrate inventory table to strict per-user isolation (user_id)
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='inventory'")
+        if cur.fetchone():
+            cur.execute("PRAGMA table_info(inventory)")
+            i_cols = [r[1] for r in cur.fetchall()]
+            if "user_id" not in i_cols:
+                cur.execute("ALTER TABLE inventory RENAME TO inventory_legacy")
+                cur.execute("""
+                    CREATE TABLE inventory (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL DEFAULT 1,
+                        sku TEXT NOT NULL,
+                        product_name TEXT NOT NULL,
+                        variant TEXT NOT NULL,
+                        icon_type TEXT NOT NULL,
+                        image_b64 TEXT DEFAULT '',
+                        stock_qty INTEGER NOT NULL,
+                        unit_cost REAL NOT NULL,
+                        selling_price REAL NOT NULL,
+                        amazon_active INTEGER DEFAULT 1,
+                        flipkart_active INTEGER DEFAULT 1,
+                        meesho_active INTEGER DEFAULT 1,
+                        web_active INTEGER DEFAULT 1,
+                        last_synced TEXT NOT NULL,
+                        UNIQUE(user_id, sku)
+                    )
+                """)
+                img_expr = "image_b64" if "image_b64" in i_cols else "''"
+                cur.execute(f"""
+                    INSERT OR IGNORE INTO inventory (
+                        user_id, sku, product_name, variant, icon_type, image_b64, stock_qty,
+                        unit_cost, selling_price, amazon_active, flipkart_active,
+                        meesho_active, web_active, last_synced
+                    )
+                    SELECT 1, sku, product_name, variant, icon_type, {img_expr}, stock_qty,
+                        unit_cost, selling_price, amazon_active, flipkart_active,
+                        meesho_active, web_active, last_synced
+                    FROM inventory_legacy
+                """)
+                cur.execute("DROP TABLE inventory_legacy")
+        else:
+            cur.execute("""
+                CREATE TABLE inventory (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL DEFAULT 1,
+                    sku TEXT NOT NULL,
+                    product_name TEXT NOT NULL,
+                    variant TEXT NOT NULL,
+                    icon_type TEXT NOT NULL,
+                    image_b64 TEXT DEFAULT '',
+                    stock_qty INTEGER NOT NULL,
+                    unit_cost REAL NOT NULL,
+                    selling_price REAL NOT NULL,
+                    amazon_active INTEGER DEFAULT 1,
+                    flipkart_active INTEGER DEFAULT 1,
+                    meesho_active INTEGER DEFAULT 1,
+                    web_active INTEGER DEFAULT 1,
+                    last_synced TEXT NOT NULL,
+                    UNIQUE(user_id, sku)
+                )
+            """)
 
+        # Devices table per user_id
         cur.execute("""
             CREATE TABLE IF NOT EXISTS devices (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL DEFAULT 1,
                 device_name TEXT NOT NULL,
                 role TEXT NOT NULL,
                 phone_model TEXT NOT NULL,
@@ -232,10 +348,16 @@ def init_db() -> bool:
                 last_ping TEXT NOT NULL
             )
         """)
+        cur.execute("PRAGMA table_info(devices)")
+        d_cols = [r[1] for r in cur.fetchall()]
+        if "user_id" not in d_cols:
+            cur.execute("ALTER TABLE devices ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
 
+        # Proof logs table per user_id
         cur.execute("""
             CREATE TABLE IF NOT EXISTS proof_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL DEFAULT 1,
                 order_id TEXT NOT NULL,
                 awb_number TEXT NOT NULL,
                 proof_type TEXT NOT NULL,
@@ -245,16 +367,21 @@ def init_db() -> bool:
                 timestamp TEXT NOT NULL
             )
         """)
+        cur.execute("PRAGMA table_info(proof_logs)")
+        p_cols = [r[1] for r in cur.fetchall()]
+        if "user_id" not in p_cols:
+            cur.execute("ALTER TABLE proof_logs ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
 
+        # Seed Demo Account (ID = 1) ONLY so real user accounts start 100% clean with their own data!
         p_hash, p_salt = hash_password("Pack@2026")
         cur.execute(
             """
-            INSERT OR IGNORE INTO users (full_name, store_name, email, pwd_hash, salt, auth_provider, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO users (id, full_name, store_name, email, pwd_hash, salt, auth_provider, created_at)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                "Satyam Retail Hub",
-                "OmniStore Direct",
+                "Demo Seller Hub",
+                "OmniStore Demo",
                 "seller@omnipack.ai",
                 p_hash,
                 p_salt,
@@ -265,76 +392,75 @@ def init_db() -> bool:
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
         seed_inv = [
-            ("SKU-LED-300", "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led", 24, 165.0, 449.0, 1, 1, 1, 1, now_str),
-            ("SKU-PLT-012", "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant", 4, 210.0, 599.0, 1, 1, 1, 1, now_str),
-            ("SKU-JKT-804", "Men Quilted Windproof Bomber Winter Jacket", "Royal Navy • Size L", "jacket", 15, 420.0, 999.0, 1, 1, 1, 1, now_str),
-            ("SKU-KID-209", "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids", 9, 260.0, 649.0, 1, 1, 1, 1, now_str),
+            (1, "SKU-LED-300", "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led", "", 24, 165.0, 449.0, 1, 1, 1, 1, now_str),
+            (1, "SKU-PLT-012", "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant", "", 4, 210.0, 599.0, 1, 1, 1, 1, now_str),
+            (1, "SKU-JKT-804", "Men Quilted Windproof Bomber Winter Jacket", "Royal Navy • Size L", "jacket", "", 15, 420.0, 999.0, 1, 1, 1, 1, now_str),
+            (1, "SKU-KID-209", "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids", "", 9, 260.0, 649.0, 1, 1, 1, 1, now_str),
         ]
         cur.executemany(
-            "INSERT OR IGNORE INTO inventory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            """
+            INSERT OR IGNORE INTO inventory (
+                user_id, sku, product_name, variant, icon_type, image_b64, stock_qty,
+                unit_cost, selling_price, amazon_active, flipkart_active,
+                meesho_active, web_active, last_synced
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
             seed_inv,
         )
 
         base_time = datetime.now()
         seed_orders = [
             (
-                "MSH-90481", "DLV88492011IN", "Meesho", "SKU-LED-300",
+                1, "MSH-90481", "DLV88492011IN", "Meesho", "SKU-LED-300",
                 "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led",
                 1, "Aarav Sharma", "Bengaluru, KA", "560034", "Prepaid",
-                449.0, 165.0, 18.0, 42.0, 38.0, "Low", "New Alert", "Unassigned", 0,
+                449.0, 165.0, 18.0, 0.0, 38.0, "Low", "New Alert", "Unassigned", 0,
                 (base_time - timedelta(minutes=6)).strftime("%Y-%m-%d %H:%M"),
             ),
             (
-                "AMZ-408-7721", "AMZ99201458IN", "Amazon", "SKU-JKT-804",
+                1, "AMZ-408-7721", "AMZ99201458IN", "Amazon", "SKU-JKT-804",
                 "Men Quilted Windproof Bomber Winter Jacket", "Royal Navy • Size L", "jacket",
                 1, "Rohan Verma", "New Delhi, DL", "110024", "Prepaid",
                 999.0, 420.0, 25.0, 145.0, 85.0, "Low", "New Alert", "Unassigned", 0,
                 (base_time - timedelta(minutes=14)).strftime("%Y-%m-%d %H:%M"),
             ),
             (
-                "FLK-OD33192", "FMP77301928IN", "Flipkart", "SKU-PLT-012",
+                1, "FLK-OD33192", "FMP77301928IN", "Flipkart", "SKU-PLT-012",
                 "Artificial Areca Palm Indoor Plant with Pot", "Green • 2.5 Feet", "plant",
                 1, "Priya Nair", "Pune, MH", "411001", "COD",
                 599.0, 210.0, 22.0, 78.0, 51.0, "Medium", "Packed", "Phone #2 (Packing Desk)", 1,
                 (base_time - timedelta(minutes=38)).strftime("%Y-%m-%d %H:%M"),
             ),
             (
-                "WEB-10294", "XPR66109482IN", "D2C Website", "SKU-KID-209",
+                1, "WEB-10294", "XPR66109482IN", "D2C Website", "SKU-KID-209",
                 "Kids Fleece Hooded Sweatshirt & Jogger Set", "Navy Blue • 5-6 Yrs", "kids",
                 2, "Karan Mehta", "Jaipur, RJ", "302017", "COD",
                 1298.0, 520.0, 25.0, 35.0, 110.0, "High RTO", "New Alert", "Unassigned", 0,
                 (base_time - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M"),
             ),
-            (
-                "MSH-90475", "SHP55102938IN", "Meesho", "SKU-LED-300",
-                "Warm White Curtain String LED Lights (3x3m)", "Warm White • 8 Modes", "led",
-                2, "Sneha Gupta", "Lucknow, UP", "226010", "Prepaid",
-                898.0, 330.0, 20.0, 75.0, 76.0, "Low", "Dispatched", "Phone #3 (Dispatch)", 1,
-                (base_time - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M"),
-            ),
         ]
         cur.executemany(
             """
             INSERT OR IGNORE INTO orders (
-                order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                user_id, order_id, awb_number, platform, sku, product_name, variant, icon_type,
                 qty, customer_name, city, pincode, payment_mode, selling_price,
                 product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
                 status, packed_by, proof_recorded, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             seed_orders,
         )
 
-        cur.execute("SELECT COUNT(*) FROM devices")
+        cur.execute("SELECT COUNT(*) FROM devices WHERE user_id = 1")
         if cur.fetchone()[0] == 0:
             time_str = datetime.now().strftime("%H:%M:%S")
             seed_devices = [
-                ("Phone #1 • Owner Master", "Admin & Profit Alerts", "Android 15 • 5G", "Online", time_str),
-                ("Phone #2 • Packing Desk", "Photo Card & Slip Print", "Android 14 • Wi-Fi", "Online", time_str),
-                ("Phone #3 • Dispatch Gate", "Barcode Scan & Handover", "Android 14 • 5G", "Online", time_str),
+                (1, "Phone #1 • Owner Master", "Admin & Profit Alerts", "Android 15 • 5G", "Online", time_str),
+                (1, "Phone #2 • Packing Desk", "Photo Card & Slip Print", "Android 14 • Wi-Fi", "Online", time_str),
+                (1, "Phone #3 • Dispatch Gate", "Barcode Scan & Handover", "Android 14 • 5G", "Online", time_str),
             ]
             cur.executemany(
-                "INSERT INTO devices (device_name, role, phone_model, status, last_ping) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO devices (user_id, device_name, role, phone_model, status, last_ping) VALUES (?, ?, ?, ?, ?, ?)",
                 seed_devices,
             )
 
@@ -345,27 +471,31 @@ def init_db() -> bool:
 
 
 # ==============================================================================
-# GMAIL ORDER EMAIL PARSER ENGINE (IMAP INBOX + RAW EMAIL AUTO-EXTRACTOR)
+# MULTI-CHANNEL ORDER EMAIL & CSV PARSER ENGINE (MEESHO, AMAZON, FLIPKART, D2C)
 # ==============================================================================
-def parse_order_email_text(raw_text: str, sender_hint: str = "") -> dict:
+def parse_order_email_text(raw_text: str, user_id: int, sender_hint: str = "", active_platforms: list[str] = None) -> dict:
+    if not active_platforms:
+        active_platforms = ["Meesho", "Amazon", "Flipkart", "D2C Website"]
+
     combined = f"{sender_hint}\n{raw_text}"
     low = combined.lower()
 
     if "meesho" in low or "msh-" in low:
         platform = "Meesho"
-        prefix = "MSH"
     elif "amazon" in low or "amz-" in low or "408-" in low:
         platform = "Amazon"
-        prefix = "AMZ"
     elif "flipkart" in low or "flk-" in low or "od3" in low:
         platform = "Flipkart"
-        prefix = "FLK"
-    else:
+    elif "website" in low or "web-" in low or "shopify" in low:
         platform = "D2C Website"
-        prefix = "WEB"
+    else:
+        platform = active_platforms[0]
+
+    prefix_map = {"Meesho": "MSH", "Amazon": "AMZ", "Flipkart": "FLK", "D2C Website": "WEB"}
+    prefix = prefix_map.get(platform, "MSH")
 
     oid_match = re.search(
-        r"(?:order\s*(?:id|no|number|#)?\s*[:#-]?\s*)([A-Z0-9-]{6,22})",
+        r"(?:sub\s*order\s*id|order\s*(?:id|no|number|#)?\s*[:#-]?\s*)([A-Z0-9_-]{6,24})",
         combined,
         re.IGNORECASE,
     )
@@ -376,7 +506,7 @@ def parse_order_email_text(raw_text: str, sender_hint: str = "") -> dict:
         combined,
         re.IGNORECASE,
     )
-    awb_number = awb_match.group(1).upper() if awb_match else f"AWB{random.randint(10000000, 99999999)}IN"
+    awb_number = awb_match.group(1).upper() if awb_match else f"DLV{random.randint(10000000, 99999999)}IN"
 
     qty_match = re.search(r"(?:qty|quantity|units?)\s*[:=-]?\s*(\d+)", combined, re.IGNORECASE)
     qty = int(qty_match.group(1)) if qty_match else 1
@@ -389,7 +519,7 @@ def parse_order_email_text(raw_text: str, sender_hint: str = "") -> dict:
     pincode = pin_match.group(1) if pin_match else "834001"
 
     cust_match = re.search(r"(?:customer|buyer|ship\s*to|name)\s*[:=-]\s*([A-Za-z ]{3,32})", combined, re.IGNORECASE)
-    customer_name = cust_match.group(1).strip().title() if cust_match else "Online Buyer"
+    customer_name = cust_match.group(1).strip().title() if cust_match else f"{platform} Customer"
 
     city_match = re.search(r"(?:city|location|address)\s*[:=-]\s*([A-Za-z ,]{3,32})", combined, re.IGNORECASE)
     city = city_match.group(1).strip().title() if city_match else "Ranchi, JH"
@@ -398,7 +528,7 @@ def parse_order_email_text(raw_text: str, sender_hint: str = "") -> dict:
     rto_risk = "High RTO" if (payment_mode == "COD" and platform == "D2C Website") else ("Medium" if payment_mode == "COD" else "Low")
 
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
-        inv_df = pd.read_sql_query("SELECT * FROM inventory", conn)
+        inv_df = pd.read_sql_query("SELECT * FROM inventory WHERE user_id = ?", conn, params=(user_id,))
 
     matched_row = None
     if not inv_df.empty:
@@ -423,18 +553,20 @@ def parse_order_email_text(raw_text: str, sender_hint: str = "") -> dict:
         unit_cost = float(matched_row["unit_cost"])
         default_sell = float(matched_row["selling_price"]) * qty
     else:
-        sku = "SKU-GEN-101"
-        product_name = "E-Commerce Catalog Item"
+        sku_match = re.search(r"(?:sku)\s*[:=-]?\s*([A-Z0-9_-]{3,20})", combined, re.IGNORECASE)
+        sku = sku_match.group(1).upper() if sku_match else f"SKU-{prefix}-101"
+        prod_match = re.search(r"(?:product|item|title)\s*[:=-]\s*([^\n|]{4,55})", combined, re.IGNORECASE)
+        product_name = prod_match.group(1).strip() if prod_match else f"{platform} Order Item"
         variant = "Standard"
         icon_type = "led"
-        unit_cost = 200.0
+        unit_cost = round((extracted_price * 0.45) if extracted_price > 0 else 200.0 * qty, 2)
         default_sell = 499.0 * qty
 
     selling_price = extracted_price if extracted_price > 0 else default_sell
-    product_cost = round(unit_cost * qty, 2)
-    packaging_cost = 20.0
-    platform_fee = round(selling_price * (0.09 if platform == "Meesho" else 0.14 if platform in ("Amazon", "Flipkart") else 0.03), 2)
-    gst_amount = round(selling_price * 0.085, 2)
+    product_cost = round(unit_cost * qty, 2) if matched_row is not None else unit_cost
+    packaging_cost = 18.0
+    platform_fee = 0.0 if platform == "Meesho" else round(selling_price * (0.14 if platform in ("Amazon", "Flipkart") else 0.03), 2)
+    gst_amount = round(selling_price * 0.05, 2)
 
     return {
         "order_id": order_id,
@@ -458,40 +590,112 @@ def parse_order_email_text(raw_text: str, sender_hint: str = "") -> dict:
     }
 
 
-def save_parsed_order_to_db(parsed: dict) -> bool:
+def save_parsed_order_to_db(parsed: dict, user_id: int) -> bool:
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         cur = conn.cursor()
-        cur.execute("SELECT 1 FROM orders WHERE order_id = ?", (parsed["order_id"],))
+        cur.execute("SELECT 1 FROM orders WHERE user_id = ? AND order_id = ?", (user_id, parsed["order_id"]))
         if cur.fetchone():
             return False
         cur.execute(
             """
             INSERT INTO orders (
-                order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                user_id, order_id, awb_number, platform, sku, product_name, variant, icon_type,
                 qty, customer_name, city, pincode, payment_mode, selling_price,
                 product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
                 status, packed_by, proof_recorded, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                parsed["order_id"], parsed["awb_number"], parsed["platform"], parsed["sku"],
+                user_id, parsed["order_id"], parsed["awb_number"], parsed["platform"], parsed["sku"],
                 parsed["product_name"], parsed["variant"], parsed["icon_type"],
                 parsed["qty"], parsed["customer_name"], parsed["city"], parsed["pincode"],
                 parsed["payment_mode"], parsed["selling_price"], parsed["product_cost"],
                 parsed["packaging_cost"], parsed["platform_fee"], parsed["gst_amount"],
-                parsed["rto_risk"], "New Alert", "Gmail Parser Auto-Sync", 0,
+                parsed["rto_risk"], "New Alert", "Auto-Parser Sync", 0,
                 datetime.now().strftime("%Y-%m-%d %H:%M"),
             ),
         )
         cur.execute(
-            "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), last_synced = ? WHERE sku = ?",
-            (parsed["qty"], datetime.now().strftime("%Y-%m-%d %H:%M"), parsed["sku"]),
+            "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), last_synced = ? WHERE user_id = ? AND sku = ?",
+            (parsed["qty"], datetime.now().strftime("%Y-%m-%d %H:%M"), user_id, parsed["sku"]),
         )
         conn.commit()
     return True
 
 
-def fetch_real_gmail_orders(gmail_user: str, app_password: str, max_emails: int = 15) -> tuple[int, str]:
+def import_channel_csv_orders(uploaded_csv, default_platform: str, user_id: int) -> tuple[int, str]:
+    """Parses real Meesho, Amazon, Flipkart, or D2C CSV order exports and imports them under current user_id."""
+    try:
+        df = pd.read_csv(uploaded_csv)
+        if df.empty:
+            return 0, "The uploaded CSV file is empty."
+
+        col_map = {c.lower().strip(): c for c in df.columns}
+
+        def pick_col(candidates):
+            for cand in candidates:
+                for k, orig in col_map.items():
+                    if cand in k:
+                        return orig
+            return None
+
+        c_oid = pick_col(["sub order", "order id", "order_id", "suborder", "amazon-order-id"])
+        c_sku = pick_col(["sku", "supplier sku", "merchant-sku"])
+        c_prod = pick_col(["product", "item", "title", "product-name"])
+        c_size = pick_col(["size", "variant"])
+        c_qty = pick_col(["quantity", "qty", "quantity-purchased"])
+        c_price = pick_col(["supplier listed price", "selling price", "item-price", "price", "amount", "total"])
+        c_cust = pick_col(["customer", "buyer", "recipient-name", "name"])
+        c_city = pick_col(["city", "ship-city", "state", "address"])
+        c_pin = pick_col(["pin", "postal", "zip"])
+        c_pay = pick_col(["payment", "mode"])
+        c_awb = pick_col(["awb", "tracking", "waybill"])
+
+        prefix = {"Meesho": "MSH", "Amazon": "AMZ", "Flipkart": "FLK", "D2C Website": "WEB"}.get(default_platform, "MSH")
+        imported = 0
+        for _, r in df.iterrows():
+            oid = str(r[c_oid]).strip() if c_oid and pd.notna(r[c_oid]) else f"{prefix}-{random.randint(10000,99999)}"
+            sku = str(r[c_sku]).strip() if c_sku and pd.notna(r[c_sku]) else f"SKU-{prefix}-101"
+            prod = str(r[c_prod]).strip() if c_prod and pd.notna(r[c_prod]) else f"{default_platform} Catalog Item"
+            var = str(r[c_size]).strip() if c_size and pd.notna(r[c_size]) else "Standard"
+            qty = int(float(r[c_qty])) if c_qty and pd.notna(r[c_qty]) else 1
+            sell = float(str(r[c_price]).replace("₹", "").replace(",", "").strip()) if c_price and pd.notna(r[c_price]) else 499.0
+            cust = str(r[c_cust]).strip() if c_cust and pd.notna(r[c_cust]) else f"{default_platform} Customer"
+            city = str(r[c_city]).strip() if c_city and pd.notna(r[c_city]) else "India"
+            pin = str(r[c_pin]).strip()[:6] if c_pin and pd.notna(r[c_pin]) else "834001"
+            pay = "COD" if (c_pay and "cod" in str(r[c_pay]).lower()) else "Prepaid"
+            awb = str(r[c_awb]).strip() if c_awb and pd.notna(r[c_awb]) else f"DLV{random.randint(10000000,99999999)}IN"
+            fee = 0.0 if default_platform == "Meesho" else round(sell * (0.14 if default_platform in ("Amazon", "Flipkart") else 0.03), 2)
+
+            parsed = {
+                "order_id": oid,
+                "awb_number": awb,
+                "platform": default_platform,
+                "sku": sku,
+                "product_name": prod,
+                "variant": var,
+                "icon_type": "led",
+                "qty": max(1, qty),
+                "customer_name": cust,
+                "city": city,
+                "pincode": pin,
+                "payment_mode": pay,
+                "selling_price": sell,
+                "product_cost": round(sell * 0.45, 2),
+                "packaging_cost": 18.0,
+                "platform_fee": fee,
+                "gst_amount": round(sell * 0.05, 2),
+                "rto_risk": "High RTO" if (pay == "COD" and default_platform == "D2C Website") else ("Medium" if pay == "COD" else "Low"),
+            }
+            if save_parsed_order_to_db(parsed, user_id):
+                imported += 1
+
+        return imported, f"Successfully imported {imported} real {default_platform} order(s) from CSV!"
+    except Exception as ex:
+        return 0, f"CSV parsing notice: {ex}"
+
+
+def fetch_real_gmail_orders(gmail_user: str, app_password: str, active_platforms: list[str], user_id: int, max_emails: int = 15) -> tuple[int, str]:
     imported_count = 0
     try:
         mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
@@ -501,8 +705,9 @@ def fetch_real_gmail_orders(gmail_user: str, app_password: str, max_emails: int 
         status, messages = mail.search(None, "ALL")
         if status != "OK" or not messages[0]:
             mail.logout()
-            return 0, "Inbox connected, but no messages found."
+            return 0, "Inbox connected, but no messages were found."
 
+        keywords = [p.lower() for p in active_platforms] + ["sub order", "new order", "sold, ship now"]
         mail_ids = messages[0].split()[-max_emails:]
         for mid in reversed(mail_ids):
             res, msg_data = mail.fetch(mid, "(RFC822)")
@@ -522,7 +727,7 @@ def fetch_real_gmail_orders(gmail_user: str, app_password: str, max_emails: int 
                     sender = str(msg.get("From", ""))
 
                     check_header = f"{sender} {subject}".lower()
-                    if any(k in check_header for k in ["amazon", "flipkart", "meesho", "order", "ship", "dispatch"]):
+                    if any(k in check_header for k in keywords):
                         body_text = ""
                         if msg.is_multipart():
                             for part in msg.walk():
@@ -535,12 +740,12 @@ def fetch_real_gmail_orders(gmail_user: str, app_password: str, max_emails: int 
                             if payload:
                                 body_text = payload.decode("utf-8", errors="ignore")
 
-                        parsed = parse_order_email_text(f"{subject}\n{body_text}", sender)
-                        if save_parsed_order_to_db(parsed):
+                        parsed = parse_order_email_text(f"{subject}\n{body_text}", user_id, sender, active_platforms)
+                        if parsed["platform"] in active_platforms and save_parsed_order_to_db(parsed, user_id):
                             imported_count += 1
 
         mail.logout()
-        return imported_count, f"Successfully scanned Gmail & imported {imported_count} new order(s)!"
+        return imported_count, f"Scanned Gmail for {', '.join(active_platforms)} and imported {imported_count} new order(s)!"
     except imaplib.IMAP4.error:
         return 0, "Gmail authentication failed. Please verify your 16-digit Google App Password."
     except Exception as ex:
@@ -548,7 +753,7 @@ def fetch_real_gmail_orders(gmail_user: str, app_password: str, max_emails: int 
 
 
 # ==============================================================================
-# ROYAL SAPPHIRE 3D LOGO, 3D GLOSSY WHITE-CYAN ROBOT & PRODUCT CARDS
+# ROYAL SAPPHIRE 3D LOGO, 3D GLOSSY WHITE-CYAN ROBOT & REAL PRODUCT PHOTO CARDS
 # ==============================================================================
 def get_3d_logo_svg(size: int = 76) -> str:
     return (
@@ -579,7 +784,6 @@ def get_3d_logo_svg(size: int = 76) -> str:
 
 
 def get_glossy_3d_robot_svg(size: int = 64) -> str:
-    """Glossy 3D White & Sky-Blue Floating Robot matching user's reference image."""
     return (
         f'<svg class="bot-float-anim" width="{size}" height="{size}" viewBox="0 0 120 124" fill="none" xmlns="http://www.w3.org/2000/svg">'
         '<defs>'
@@ -597,37 +801,30 @@ def get_glossy_3d_robot_svg(size: int = 64) -> str:
         '<stop offset="100%" stop-color="#09111E"/>'
         '</radialGradient>'
         '</defs>'
-        '<!-- Side Ear Pods -->'
         '<rect x="16" y="34" width="12" height="24" rx="6" fill="url(#earPod)" stroke="#60A5FA" stroke-width="1.2"/>'
         '<rect x="92" y="34" width="12" height="24" rx="6" fill="url(#earPod)" stroke="#60A5FA" stroke-width="1.2"/>'
-        '<!-- Glossy Spherical Head -->'
         '<rect x="23" y="14" width="74" height="58" rx="28" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.5"/>'
-        '<!-- Dark Navy Visor -->'
         '<rect x="32" y="25" width="56" height="36" rx="15" fill="url(#visorScreen)" stroke="#38BDF8" stroke-width="1.6"/>'
-        '<!-- Glowing Cyan Eyes -->'
         '<g class="bot-eye-blink">'
         '<circle cx="46" cy="42" r="5" fill="#22D3EE"/>'
         '<circle cx="74" cy="42" r="5" fill="#22D3EE"/>'
         '</g>'
-        '<!-- Glowing Cyan Smile -->'
         '<path d="M53 50 Q60 56 67 50" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" fill="none"/>'
-        '<!-- Glowing Neck Collar Ring -->'
         '<ellipse cx="60" cy="73" rx="18" ry="4.5" fill="#38BDF8"/>'
-        '<!-- Left Arm -->'
         '<path d="M35 79 C22 82, 18 95, 24 100 C29 103, 35 95, 38 88" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.2"/>'
-        '<!-- Right Waving Arm -->'
         '<g class="bot-wave-arm">'
         '<path d="M84 82 C95 76, 102 64, 96 59 C91 56, 85 65, 81 74" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.2"/>'
         '</g>'
-        '<!-- Rounded Chubby Body & Stubby Feet -->'
         '<path d="M37 75 C37 71, 83 71, 83 75 L84 96 C84 105, 76 114, 71 114 C67 114, 65 107, 62 107 L58 107 C55 107, 53 114, 49 114 C44 114, 36 105, 36 96 Z" fill="url(#whiteSphere)" stroke="#CBD5E1" stroke-width="1.5"/>'
         '</svg>'
     )
 
 
-def get_product_card_visual(icon_type: str, tag_text: str = "Verified SKU") -> str:
-    if icon_type == "led":
-        svg = (
+def get_product_card_visual(icon_type: str, tag_text: str = "Verified SKU", image_b64: str = "") -> str:
+    if image_b64:
+        visual_inner = f'<img src="data:image/jpeg;base64,{image_b64}" style="width:78px;height:78px;object-fit:cover;border-radius:12px;border:1px solid #CBD5E1;" />'
+    elif icon_type == "led":
+        visual_inner = (
             '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
             '<rect width="80" height="80" rx="14" fill="#EEF2FF"/>'
             '<line x1="12" y1="16" x2="68" y2="16" stroke="#4F46E5" stroke-width="3"/>'
@@ -640,7 +837,7 @@ def get_product_card_visual(icon_type: str, tag_text: str = "Verified SKU") -> s
             '</svg>'
         )
     elif icon_type == "plant":
-        svg = (
+        visual_inner = (
             '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
             '<rect width="80" height="80" rx="14" fill="#ECFDF5"/>'
             '<polygon points="27,48 53,48 48,70 32,70" fill="#1E293B"/>'
@@ -650,7 +847,7 @@ def get_product_card_visual(icon_type: str, tag_text: str = "Verified SKU") -> s
             '</svg>'
         )
     elif icon_type == "jacket":
-        svg = (
+        visual_inner = (
             '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
             '<rect width="80" height="80" rx="14" fill="#EFF6FF"/>'
             '<path d="M26 20 L34 15 L46 15 L54 20 L65 34 L57 42 L52 35 L52 64 L28 64 L28 35 L23 42 L15 34 Z" fill="#2563EB"/>'
@@ -660,7 +857,7 @@ def get_product_card_visual(icon_type: str, tag_text: str = "Verified SKU") -> s
             '</svg>'
         )
     else:
-        svg = (
+        visual_inner = (
             '<svg width="78" height="78" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">'
             '<rect width="80" height="80" rx="14" fill="#F0F9FF"/>'
             '<path d="M26 22 L40 16 L54 22 L60 34 L52 38 L49 32 L49 62 L31 62 L31 32 L28 38 L20 34 Z" fill="#1E3A8A"/>'
@@ -670,7 +867,7 @@ def get_product_card_visual(icon_type: str, tag_text: str = "Verified SKU") -> s
     return (
         '<div style="position:relative;background:#F8FAFC;border:1.5px solid #CBD5E1;border-radius:16px;padding:8px;text-align:center;min-width:98px;">'
         f'<div style="background:#2563EB;color:#FFFFFF;font-size:0.65rem;font-weight:900;padding:2px 8px;border-radius:999px;margin-bottom:5px;display:inline-block;">{html.escape(tag_text)}</div>'
-        f'<div>{svg}</div>'
+        f'<div>{visual_inner}</div>'
         '</div>'
     )
 
@@ -744,7 +941,7 @@ def generate_4x6_slip_html(orders_list: list[dict], store_name: str) -> str:
 </style>
 </head>
 <body>
-  <button class="print-btn" onclick="window.print()">🖨️ Print 4x6 Thermal Label(s)</button>
+  <button class="print-btn" onclick="window.print()">Print 4x6 Thermal Label(s)</button>
   {joined}
 </body>
 </html>"""
@@ -762,7 +959,7 @@ def generate_profit_report_html(orders_df: pd.DataFrame, store_name: str) -> str
             rows_html += (
                 f"<tr><td>{html.escape(str(r['order_id']))}</td><td>{html.escape(str(r['platform']))}</td>"
                 f"<td>{html.escape(str(r['sku']))}</td><td>{int(r['qty'])}</td>"
-                f"<td>₹{float(r['selling_price']):.0f}</td><td>₹{float(r['net_profit']):.0f}</td>"
+                f"<td>INR {float(r['selling_price']):.0f}</td><td>INR {float(r['net_profit']):.0f}</td>"
                 f"<td>{html.escape(str(r['status']))}</td></tr>"
             )
 
@@ -782,13 +979,13 @@ def generate_profit_report_html(orders_df: pd.DataFrame, store_name: str) -> str
 </style>
 </head>
 <body>
-  <h1>OmniPack AI — Live Profit & Hisab Statement</h1>
+  <h1>OmniPack AI — Live Net Profit & Sales Statement</h1>
   <p><strong>Store:</strong> {html.escape(store_name)} | <strong>Generated:</strong> {datetime.now().strftime('%d %b %Y, %I:%M %p')}</p>
   <div class="cards">
-    <div class="card"><div>Gross Sales</div><h2>₹{gross:,.2f}</h2></div>
-    <div class="card"><div>Product Cost</div><h2>₹{cost:,.2f}</h2></div>
-    <div class="card"><div>Fees + GST + Pack</div><h2>₹{fees:,.2f}</h2></div>
-    <div class="card" style="border-color:#059669;background:#ecfdf5;"><div>Net Profit</div><h2 style="color:#059669;">₹{net:,.2f}</h2></div>
+    <div class="card"><div>Gross Sales</div><h2>INR {gross:,.2f}</h2></div>
+    <div class="card"><div>Product Cost</div><h2>INR {cost:,.2f}</h2></div>
+    <div class="card"><div>Fees + GST + Pack</div><h2>INR {fees:,.2f}</h2></div>
+    <div class="card" style="border-color:#059669;background:#ecfdf5;"><div>Net Profit</div><h2 style="color:#059669;">INR {net:,.2f}</h2></div>
   </div>
   <table>
     <tr><th>Order ID</th><th>Platform</th><th>SKU</th><th>Qty</th><th>Sale</th><th>Net Profit</th><th>Status</th></tr>
@@ -799,55 +996,55 @@ def generate_profit_report_html(orders_df: pd.DataFrame, store_name: str) -> str
 
 
 # ==============================================================================
-# SERVER-SIDE VOICE COMMAND EXECUTOR (FOR LIVE DB MUTATIONS FROM LEFT ROBOT)
+# SERVER-SIDE VOICE COMMAND EXECUTOR (SCOPED TO LOGGED-IN USER_ID)
 # ==============================================================================
-def execute_robot_server_command(cmd_str: str, current_phone: str) -> str:
+def execute_robot_server_command(cmd_str: str, current_phone: str, active_platforms: list[str], user_id: int) -> str:
     cmd = cmd_str.strip()
     low = cmd.lower()
 
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
-        orders_df = pd.read_sql_query("SELECT order_id, status FROM orders", conn)
+        orders_df = pd.read_sql_query("SELECT order_id, status FROM orders WHERE user_id = ?", conn, params=(user_id,))
         all_oids = orders_df["order_id"].tolist() if not orders_df.empty else []
 
         if ("sab" in low or "all" in low) and "pack" in low:
             cur = conn.cursor()
             cur.execute(
-                "UPDATE orders SET status = 'Packed', packed_by = ? WHERE status = 'New Alert'",
-                (f"OmniBot Voice ({current_phone})",),
+                "UPDATE orders SET status = 'Packed', packed_by = ? WHERE user_id = ? AND status = 'New Alert'",
+                (f"OmniBot Voice ({current_phone})", user_id),
             )
             cnt = cur.rowcount
             conn.commit()
-            return f"Done! Maine {cnt} pending orders ko Packed mark kar diya hai aur sabhi phones par sync ho gaya hai!"
+            return f"Done! I have marked {cnt} pending order(s) as Packed and synced all connected phones."
 
         if "pack" in low:
             for oid in all_oids:
                 if oid.lower() in low:
                     conn.execute(
-                        "UPDATE orders SET status = 'Packed', packed_by = ? WHERE order_id = ?",
-                        (f"OmniBot Voice ({current_phone})", oid),
+                        "UPDATE orders SET status = 'Packed', packed_by = ? WHERE user_id = ? AND order_id = ?",
+                        (f"OmniBot Voice ({current_phone})", user_id, oid),
                     )
                     conn.commit()
-                    return f"Ho gaya! Order {oid} ko Packed mark kar diya hai aur sabhi phones par update bhej diya hai."
+                    return f"Completed! Order {oid} is now marked Packed across all connected devices."
 
         if "dispatch" in low:
             for oid in all_oids:
                 if oid.lower() in low:
                     conn.execute(
-                        "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE order_id = ?",
-                        (f"OmniBot Voice ({current_phone})", oid),
+                        "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE user_id = ? AND order_id = ?",
+                        (f"OmniBot Voice ({current_phone})", user_id, oid),
                     )
                     conn.commit()
-                    return f"Courier handover complete! Order {oid} ab Dispatched ho gaya hai."
+                    return f"Courier handover recorded! Order {oid} is now marked Dispatched."
 
     if "simulate" in low or "new order" in low or "naya order" in low:
-        simulate_new_incoming_order()
-        return "Ek naya live order sabhi connected phones par bhej diya gaya hai!"
+        simulate_new_incoming_order(active_platforms, user_id)
+        return f"A new test order for {active_platforms[0]} has been pushed to all connected phones!"
 
     return ""
 
 
 # ==============================================================================
-# FLOATING LEFT-SIDE GLOSSY 3D ROBOT COPILOT (AUTO VOICE + AUTO DOWNLOAD)
+# FLOATING LEFT-SIDE GLOSSY 3D ROBOT COPILOT (100% ENGLISH UI & VOICE REPLIES)
 # ==============================================================================
 def render_floating_left_robot_copilot(
     user: dict,
@@ -856,6 +1053,7 @@ def render_floating_left_robot_copilot(
     devices: list,
     proofs_df: pd.DataFrame,
     current_phone: str,
+    active_platforms: list[str],
     last_action_feedback: str = "",
 ):
     total_orders = len(orders_df)
@@ -894,6 +1092,7 @@ def render_floating_left_robot_copilot(
     live_context = {
         "sellerName": str(user["full_name"]),
         "storeName": str(user["store_name"]),
+        "activePlatforms": active_platforms,
         "activePhone": str(current_phone),
         "connectedPhones": [str(d[1]) for d in devices],
         "totalOrders": int(total_orders),
@@ -930,23 +1129,22 @@ def render_floating_left_robot_copilot(
 
     context_json = json.dumps(live_context)
 
-    # Pin iframe cleanly to BOTTOM-LEFT of viewport across all Streamlit versions
     render_html("""
         <style>
-        div[data-testid="stElementContainer"]:has(iframe[height="468"]),
-        div.element-container:has(iframe[height="468"]) {
+        div[data-testid="stElementContainer"]:has(iframe[height="78"]),
+        div.element-container:has(iframe[height="78"]) {
             position: fixed !important;
             bottom: 12px !important;
             left: 12px !important;
-            width: 345px !important;
+            width: 225px !important;
             max-width: 92vw !important;
-            height: 468px !important;
+            height: 78px !important;
             z-index: 999999 !important;
             background: transparent !important;
-            pointer-events: auto !important;
+            transition: width 0.2s ease, height 0.2s ease;
         }
-        div[data-testid="stElementContainer"]:has(iframe[height="468"]) iframe,
-        div.element-container:has(iframe[height="468"]) iframe {
+        div[data-testid="stElementContainer"]:has(iframe[height="78"]) iframe,
+        div.element-container:has(iframe[height="78"]) iframe {
             width: 100% !important;
             height: 100% !important;
             background: transparent !important;
@@ -955,7 +1153,6 @@ def render_floating_left_robot_copilot(
         </style>
     """)
 
-    # Plain raw string (NO f-string) so CSS/JS curly braces NEVER cause ValueError!
     robot_widget_template = """
     <!DOCTYPE html>
     <html>
@@ -973,7 +1170,6 @@ def render_floating_left_robot_copilot(
         padding: 4px;
       }
 
-      /* Floating Chat Drawer above Left-Side 3D Robot */
       .chat-drawer {
         width: 100%;
         background: rgba(255, 255, 255, 0.98);
@@ -985,7 +1181,7 @@ def render_floating_left_robot_copilot(
         flex-direction: column;
         overflow: hidden;
         margin-bottom: 8px;
-        max-height: 345px;
+        max-height: 355px;
       }
       .chat-drawer.minimized {
         display: none;
@@ -1028,7 +1224,7 @@ def render_floating_left_robot_copilot(
       .msg-feed {
         padding: 10px 12px;
         overflow-y: auto;
-        max-height: 190px;
+        max-height: 195px;
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -1121,7 +1317,6 @@ def render_floating_left_robot_copilot(
         cursor: pointer;
       }
 
-      /* Bottom-Left Glossy 3D White & Cyan Floating Robot Launcher */
       .robot-launcher {
         display: flex;
         align-items: center;
@@ -1129,8 +1324,8 @@ def render_floating_left_robot_copilot(
         background: linear-gradient(135deg, #FFFFFF 0%, #EFF6FF 100%);
         border: 2px solid #2563EB;
         border-radius: 999px;
-        padding: 5px 15px 5px 7px;
-        box-shadow: 0 12px 28px rgba(37, 99, 235, 0.28);
+        padding: 4px 14px 4px 6px;
+        box-shadow: 0 10px 24px rgba(37, 99, 235, 0.25);
         cursor: pointer;
         user-select: none;
       }
@@ -1142,7 +1337,7 @@ def render_floating_left_robot_copilot(
       }
       @keyframes roboHover {
         0%, 100% { transform: translateY(0px) rotate(0deg); }
-        50% { transform: translateY(-6px) rotate(-2deg); }
+        50% { transform: translateY(-5px) rotate(-2deg); }
       }
       .robo-wave {
         transform-origin: 82px 74px;
@@ -1177,16 +1372,15 @@ def render_floating_left_robot_copilot(
     </head>
     <body>
       <div class="dock">
-        <!-- Expandable Chat & Auto Voice Drawer -->
         <div id="chatDrawer" class="chat-drawer minimized">
           <div class="drawer-head">
             <div>
-              <div class="drawer-title">🤖 OmniBot AI • Auto Voice Copilot</div>
-              <div id="voiceStateLbl" class="drawer-sub">Ready • Watching All Orders & Profit</div>
+              <div class="drawer-title">OmniBot AI • Voice Copilot</div>
+              <div id="voiceStateLbl" class="drawer-sub">Ready • Watching Live Orders & Profit</div>
             </div>
             <div class="head-actions">
-              <button id="autoVoiceBtn" class="auto-pill" onclick="toggleAutoVoice()">🎙️ Auto Voice: OFF</button>
-              <button class="close-btn" onclick="toggleDrawer()">−</button>
+              <button id="autoVoiceBtn" class="auto-pill" onclick="toggleAutoVoice()">Auto Voice: OFF</button>
+              <button class="close-btn" onclick="setDrawerState(false)">−</button>
             </div>
           </div>
 
@@ -1195,24 +1389,23 @@ def render_floating_left_robot_copilot(
           </div>
 
           <div class="quick-chips">
-            <button class="chip" onclick="processCommand('Aaj ka net profit nikalo')">💰 Profit Nikalo</button>
-            <button class="chip" onclick="processCommand('4x6 slip download karo')">🖨️ Download Slip</button>
-            <button class="chip" onclick="processCommand('Profit report download karo')">📄 Profit Report</button>
-            <button class="chip" onclick="processCommand('Pending orders batao')">📦 Pending Orders</button>
-            <button class="chip" onclick="processCommand('Sab order pack karo')">✅ Sab Pack Karo</button>
-            <button class="chip" onclick="processCommand('Ye app kya karta hai?')">ℹ️ App Guide</button>
+            <button class="chip" onclick="processCommand('Calculate net profit')">Calculate Profit</button>
+            <button class="chip" onclick="processCommand('Download 4x6 slip')">Download Slip</button>
+            <button class="chip" onclick="processCommand('Download profit report')">Profit Report</button>
+            <button class="chip" onclick="processCommand('Show pending orders')">Pending Orders</button>
+            <button class="chip" onclick="processCommand('Pack all orders')">Pack All Orders</button>
+            <button class="chip" onclick="processCommand('How does this app work?')">App Guide</button>
           </div>
 
           <div class="input-bar">
             <button id="micBtn" class="mic-mini" title="Tap & Speak" onclick="startSingleListen()">🎙️</button>
-            <input id="chatInput" class="txt-in" type="text" placeholder="Bolein ya likhein..." onkeydown="if(event.key==='Enter') sendTyped()">
+            <input id="chatInput" class="txt-in" type="text" placeholder="Speak or type a command..." onkeydown="if(event.key==='Enter') sendTyped()">
             <button class="send-mini" onclick="sendTyped()">Send</button>
           </div>
         </div>
 
-        <!-- Always-Moving 3D White & Cyan Floating Robot Launcher (Bottom-Left) -->
         <div class="robot-launcher" onclick="toggleDrawer()" title="Tap to Open OmniBot AI Voice Assistant">
-          <svg class="robo-float" width="58" height="60" viewBox="0 0 120 126" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <svg class="robo-float" width="52" height="54" viewBox="0 0 120 126" fill="none" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <radialGradient id="wSphere" cx="38%" cy="28%" r="68%">
                 <stop offset="0%" stop-color="#FFFFFF"/>
@@ -1228,36 +1421,26 @@ def render_floating_left_robot_copilot(
                 <stop offset="100%" stop-color="#09111E"/>
               </radialGradient>
             </defs>
-            <!-- Soft Hover Shadow -->
             <ellipse class="robo-shadow" cx="60" cy="120" rx="22" ry="4" fill="#94A3B8"/>
-            <!-- Metallic Blue Ear Pods -->
             <rect x="15" y="34" width="12" height="24" rx="6" fill="url(#ePod)" stroke="#60A5FA" stroke-width="1.2"/>
             <rect x="93" y="34" width="12" height="24" rx="6" fill="url(#ePod)" stroke="#60A5FA" stroke-width="1.2"/>
-            <!-- Glossy White Spherical Head -->
             <rect x="23" y="14" width="74" height="58" rx="28" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.5"/>
-            <!-- Dark Rounded Visor -->
             <rect x="32" y="25" width="56" height="36" rx="15" fill="url(#vDark)" stroke="#38BDF8" stroke-width="1.6"/>
-            <!-- Glowing Cyan Eyes -->
             <g class="robo-eye">
               <circle cx="46" cy="42" r="5.2" fill="#22D3EE"/>
               <circle cx="74" cy="42" r="5.2" fill="#22D3EE"/>
             </g>
-            <!-- Glowing Cyan Smile -->
             <path d="M53 50 Q60 56 67 50" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" fill="none"/>
-            <!-- Glowing Cyan Neck Ring -->
             <ellipse cx="60" cy="73" rx="18" ry="4.5" fill="#38BDF8"/>
-            <!-- Left Arm -->
             <path d="M35 79 C22 82, 18 95, 24 100 C29 103, 35 95, 38 88" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.2"/>
-            <!-- Right Waving Arm -->
             <g class="robo-wave">
               <path d="M84 82 C95 76, 102 64, 96 59 C91 56, 85 65, 81 74" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.2"/>
             </g>
-            <!-- Glossy White Body & Stubby Feet -->
             <path d="M37 75 C37 71, 83 71, 83 75 L84 96 C84 105, 76 114, 71 114 C67 114, 65 107, 62 107 L58 107 C55 107, 53 114, 49 114 C44 114, 36 105, 36 96 Z" fill="url(#wSphere)" stroke="#CBD5E1" stroke-width="1.5"/>
           </svg>
           <div>
-            <div style="font-size:13px;font-weight:900;color:#0F172A;line-height:1.15;">OmniBot AI</div>
-            <div id="miniBadgeTxt" style="font-size:10.5px;font-weight:800;color:#059669;">● Tap & Speak</div>
+            <div style="font-size:12.5px;font-weight:900;color:#0F172A;line-height:1.15;">OmniBot AI</div>
+            <div id="miniBadgeTxt" style="font-size:10px;font-weight:800;color:#059669;">● Tap & Speak</div>
           </div>
         </div>
       </div>
@@ -1268,24 +1451,53 @@ def render_floating_left_robot_copilot(
         let recognition = null;
         let isSpeaking = false;
 
-        window.addEventListener("DOMContentLoaded", () => {
-          document.getElementById("voiceStateLbl").innerText =
-            `Watching ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Net Profit`;
-          document.getElementById("welcomeMsg").innerHTML =
-            `👋 Namaste <strong>${APP_DATA.sellerName}</strong>! Main <strong>OmniBot AI</strong> hoon—aapke app ke saare orders (<strong>${APP_DATA.totalOrders}</strong>) aur net profit (<strong>₹${APP_DATA.netProfit}</strong>) ko live dekh raha hoon.<br>` +
-            `Mic dabakar bolein: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, <em>"Sab order pack karo"</em>, ya app ke baare mein kuch bhi poochein!`;
+        function resizeParentFrame(isOpen) {
+          try {
+            if (window.frameElement) {
+              const w = isOpen ? "350px" : "225px";
+              const h = isOpen ? "468px" : "78px";
+              window.frameElement.style.setProperty("width", w, "important");
+              window.frameElement.style.setProperty("height", h, "important");
+              if (window.frameElement.parentElement) {
+                window.frameElement.parentElement.style.setProperty("width", w, "important");
+                window.frameElement.parentElement.style.setProperty("height", h, "important");
+              }
+            }
+          } catch (e) {}
+        }
 
-          if (APP_DATA.lastServerReply) {
-            document.getElementById("chatDrawer").classList.remove("minimized");
-            appendBotMsg(APP_DATA.lastServerReply);
-            speakText(APP_DATA.lastServerReply);
+        function setDrawerState(open) {
+          const d = document.getElementById("chatDrawer");
+          if (open) {
+            d.classList.remove("minimized");
+            resizeParentFrame(true);
+          } else {
+            d.classList.add("minimized");
+            resizeParentFrame(false);
           }
-        });
+        }
 
         function toggleDrawer() {
           const d = document.getElementById("chatDrawer");
-          d.classList.toggle("minimized");
+          setDrawerState(d.classList.contains("minimized"));
         }
+
+        window.addEventListener("DOMContentLoaded", () => {
+          const platStr = APP_DATA.activePlatforms.join(", ");
+          document.getElementById("voiceStateLbl").innerText =
+            `${platStr} • ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Profit`;
+          document.getElementById("welcomeMsg").innerHTML =
+            `Hello <strong>${APP_DATA.sellerName}</strong>! I am <strong>OmniBot AI</strong>—monitoring your personal workspace (<strong>${platStr}</strong>: ${APP_DATA.totalOrders} orders, <strong>₹${APP_DATA.netProfit}</strong> net profit).<br>` +
+            `Tap the mic and say: <em>"Calculate profit"</em>, <em>"Download slip"</em>, <em>"Pack all orders"</em>, or ask anything about this app.`;
+
+          if (APP_DATA.lastServerReply) {
+            setDrawerState(true);
+            appendBotMsg(APP_DATA.lastServerReply);
+            speakText(APP_DATA.lastServerReply);
+          } else {
+            resizeParentFrame(false);
+          }
+        });
 
         function appendUserMsg(txt) {
           const feed = document.getElementById("msgFeed");
@@ -1330,9 +1542,9 @@ def render_floating_left_robot_copilot(
           window.speechSynthesis.cancel();
           const clean = rawText.replace(/<[^>]*>/g, " ").replace(/[*#`_]/g, "").replace(/\s+/g, " ").trim();
           const utter = new SpeechSynthesisUtterance(clean);
-          utter.lang = "en-IN";
-          utter.pitch = 1.12;
-          utter.rate = 1.03;
+          utter.lang = "en-US";
+          utter.pitch = 1.08;
+          utter.rate = 1.02;
           isSpeaking = true;
           utter.onend = () => {
             isSpeaking = false;
@@ -1364,35 +1576,35 @@ def render_floating_left_robot_copilot(
         function processCommand(rawCmd) {
           const cmd = rawCmd.trim();
           const low = cmd.toLowerCase();
-          document.getElementById("chatDrawer").classList.remove("minimized");
+          setDrawerState(true);
           appendUserMsg(cmd);
 
           // 1. AUTO DOWNLOAD COMMANDS
           if (low.includes("download") || low.includes("slip") || low.includes("label") || low.includes("report")) {
             if (low.includes("profit") || low.includes("hisab") || low.includes("report")) {
               triggerBase64Download(APP_DATA.profitReportB64, "OmniPack_Net_Profit_Report.html", "text/html");
-              const msg = `📄 <strong>Profit Report Downloaded!</strong> Aapka complete Net Profit (₹${APP_DATA.netProfit}) aur sales report download ho gaya hai.`;
+              const msg = `<strong>Profit Report Downloaded!</strong> Your Net Profit (₹${APP_DATA.netProfit}) and sales report has been downloaded.`;
               appendBotMsg(msg);
-              speakText("Aapka net profit aur sales report download ho gaya hai.");
+              speakText("Your net profit and sales report has been downloaded.");
               return;
             }
             for (const oid of APP_DATA.allOrderIds) {
               if (low.includes(oid.toLowerCase())) {
                 const b64 = APP_DATA.individualSlipsB64[oid.toUpperCase()];
                 if (triggerBase64Download(b64, `Slip_4x6_${oid}.html`, "text/html")) {
-                  const msg = `🖨️ <strong>4×6 Slip Downloaded!</strong> Order <strong>${oid}</strong> ki thermal shipping slip download ho gayi hai.`;
+                  const msg = `<strong>4×6 Slip Downloaded!</strong> Thermal shipping label for Order <strong>${oid}</strong> is ready.`;
                   appendBotMsg(msg);
-                  speakText(`Order ${oid} ki 4 by 6 shipping slip download ho gayi hai.`);
+                  speakText(`Thermal shipping slip for order ${oid} has been downloaded.`);
                   return;
                 }
               }
             }
             if (triggerBase64Download(APP_DATA.bulkSlipB64, "OmniPack_Bulk_4x6_Slips.html", "text/html")) {
-              const msg = `🖨️ <strong>Bulk 4×6 Thermal Slips Downloaded!</strong> Sabhi pending orders ki printing slip download ho gayi hai.`;
+              const msg = `<strong>Bulk 4×6 Thermal Slips Downloaded!</strong> Combined shipping labels for your pending orders have been downloaded.`;
               appendBotMsg(msg);
-              speakText("Sabhi pending orders ki 4 by 6 thermal shipping slip download ho gayi hai.");
+              speakText("Combined 4 by 6 thermal shipping slips for your pending orders have been downloaded.");
             } else {
-              const msg = "Abhi download ke liye koi order available nahi hai.";
+              const msg = "There are no orders available in your account to download right now.";
               appendBotMsg(msg);
               speakText(msg);
             }
@@ -1400,80 +1612,72 @@ def render_floating_left_robot_copilot(
           }
 
           // 2. LIVE ORDER PACK / DISPATCH / SIMULATE
-          if (low.includes("pack") || low.includes("dispatch") || low.includes("naya order") || low.includes("simulate")) {
+          if (low.includes("pack") || low.includes("dispatch") || low.includes("naya order") || low.includes("new order") || low.includes("simulate")) {
             const hasOid = APP_DATA.allOrderIds.some(oid => low.includes(oid.toLowerCase()));
             const isBulkPack = (low.includes("sab") || low.includes("all")) && low.includes("pack");
-            const isSim = low.includes("naya order") || low.includes("simulate");
+            const isSim = low.includes("naya order") || low.includes("new order") || low.includes("simulate");
             if (hasOid || isBulkPack || isSim) {
-              appendBotMsg("⚡ <strong>Executing Voice Command...</strong> Sabhi connected phones par status update kar raha hoon...");
+              appendBotMsg("<strong>Executing Voice Command...</strong> Updating status across all connected phones...");
               sendServerAction(cmd);
               return;
             }
           }
 
-          // 3. PROFIT NIKALNA & CHANNEL BREAKDOWN
-          if (low.includes("profit") || low.includes("munafa") || low.includes("kamai") || low.includes("hisab") || low.includes("sales")) {
+          // 3. PROFIT CALCULATION & CHANNEL BREAKDOWN
+          if (low.includes("profit") || low.includes("munafa") || low.includes("kamai") || low.includes("hisab") || low.includes("sales") || low.includes("revenue")) {
             let chLines = "";
             for (const [plat, info] of Object.entries(APP_DATA.channelProfits)) {
-              chLines += `<br>• <strong>${plat}:</strong> ₹${info.profit} profit (${info.orders} orders)`;
+              chLines += `<br>• <strong>${plat}:</strong> ₹${info.profit} net profit (${info.orders} orders)`;
             }
-            const msg = `💰 <strong>Live Profit Calculation (${APP_DATA.storeName}):</strong><br>` +
+            const msg = `<strong>Live Profit Calculation (${APP_DATA.activePlatforms.join(", ")}):</strong><br>` +
               `• Gross Sales: <strong>₹${APP_DATA.grossSales}</strong><br>` +
-              `• Fees + GST + Pack: <strong>₹${APP_DATA.totalFees}</strong><br>` +
-              `• <strong>Asli Net Profit: ₹${APP_DATA.netProfit}</strong>` + chLines;
+              `• Fees + GST + Packaging: <strong>₹${APP_DATA.totalFees}</strong><br>` +
+              `• <strong>True Net Profit: ₹${APP_DATA.netProfit}</strong>` + chLines;
             appendBotMsg(msg);
-            speakText(`Aapki total gross sales ${APP_DATA.grossSales} rupaye hai, aur sabhi fees aur GST katne ke baad asli net profit ${APP_DATA.netProfit} rupaye bacha hai.`);
+            speakText(`Your total gross sales are ${APP_DATA.grossSales} rupees, and your true net profit is ${APP_DATA.netProfit} rupees.`);
             return;
           }
 
           // 4. PENDING ORDERS & RTO CHECK
           if (low.includes("pending") || low.includes("order") || low.includes("baki")) {
             if (APP_DATA.pendingCount === 0) {
-              const msg = "✅ Abhi koi pending order nahi hai, saare orders pack ya dispatch ho chuke hain!";
+              const msg = "All orders in your account are packed or dispatched. Zero pending alerts right now.";
               appendBotMsg(msg);
               speakText(msg);
             } else {
               const listStr = APP_DATA.pendingOrders.map(o => `• <strong>${o.order_id}</strong> (${o.platform}) - ${o.product} ×${o.qty}`).join("<br>");
-              const msg = `📦 <strong>Total ${APP_DATA.pendingCount} Pending Orders:</strong><br>${listStr}<br><em>"Sab order pack karo"</em> bol kar ek saath pack kar sakte hain!`;
+              const msg = `<strong>${APP_DATA.pendingCount} Pending Order(s):</strong><br>${listStr}<br><em>Say "Pack all orders" to mark them packed across all phones.</em>`;
               appendBotMsg(msg);
-              speakText(`Abhi ${APP_DATA.pendingCount} orders packing ke liye pending hain. Aap sab order pack karo bol kar unhe pack kar sakte hain.`);
+              speakText(`You have ${APP_DATA.pendingCount} pending orders waiting to be packed. Say pack all orders to update them across all phones.`);
             }
-            return;
-          }
-
-          if (low.includes("rto") || low.includes("risk") || low.includes("cod")) {
-            const msg = APP_DATA.highRtoOrders.length
-              ? `⚠️ <strong>High-RTO COD Alert:</strong> Order <strong>${APP_DATA.highRtoOrders.join(", ")}</strong> par high return risk hai. Slip print karne se pehle customer ko call confirm karein.`
-              : "🛡️ Abhi koi High-RTO risk order nahi hai.";
-            appendBotMsg(msg);
-            speakText(APP_DATA.highRtoOrders.length ? `Order ${APP_DATA.highRtoOrders.join(" aur ")} par high R T O risk hai, customer ko call karke confirm karein.` : "Abhi koi high R T O order nahi hai.");
             return;
           }
 
           if (low.includes("stock") || low.includes("inventory") || low.includes("low")) {
             const msg = APP_DATA.lowStockSkus.length
-              ? "🔴 <strong>Low Stock Alert:</strong> " + APP_DATA.lowStockSkus.map(s => `${s.name} (${s.sku}): sirf ${s.qty} bache hain`).join(", ")
-              : "🟢 Sabhi products ka stock healthy hai!";
+              ? "<strong>Low Stock Alert:</strong> " + APP_DATA.lowStockSkus.map(s => `${s.name} (${s.sku}): only ${s.qty} units left`).join(", ")
+              : "All product SKUs in your catalog have healthy stock levels.";
             appendBotMsg(msg);
             speakText(msg);
             return;
           }
 
-          // 5. FULL APP KNOWLEDGE BASE
-          if (low.includes("app") || low.includes("kya hai") || low.includes("kaise") || low.includes("gmail") || low.includes("parser") || low.includes("vault") || low.includes("phone")) {
-            const msg = `🤖 <strong>OmniPack AI Complete App Guide:</strong><br>` +
-              `1. <strong>Gmail Order Parser:</strong> Amazon, Flipkart, Meesho ke order emails se auto order card banata hai.<br>` +
-              `2. <strong>Multi-Phone Sync:</strong> Owner, Packing aur Dispatch ke ${APP_DATA.connectedPhones.length} phones ek saath live sync rehte hain.<br>` +
-              `3. <strong>4×6 Thermal Slips:</strong> Ek click ya voice command se ready shipping slip download hoti hai.<br>` +
-              `4. <strong>Return-Fraud Vault:</strong> Packing photo/video save karke fake return claims se bachata hai.`;
+          // 5. FULL APP GUIDE
+          if (low.includes("app") || low.includes("work") || low.includes("kya hai") || low.includes("kaise") || low.includes("gmail") || low.includes("parser") || low.includes("vault") || low.includes("phone") || low.includes("guide") || low.includes("meesho") || low.includes("amazon") || low.includes("flipkart")) {
+            const platList = APP_DATA.activePlatforms.join(", ");
+            const msg = `<strong>OmniPack AI Complete App Guide:</strong><br>` +
+              `1. <strong>All 4 Marketplaces Ready:</strong> Meesho, Amazon, Flipkart, and D2C Website are all active—enable any account in the left sidebar.<br>` +
+              `2. <strong>Private ID Isolation:</strong> Only live orders and catalog items belonging to <strong>${APP_DATA.sellerName}</strong> are displayed.<br>` +
+              `3. <strong>CSV & Gmail Order Parser:</strong> Import orders via CSV upload, email text, or Gmail inbox sync.<br>` +
+              `4. <strong>4×6 Slips & Return-Fraud Vault:</strong> Download labels or save packing videos via voice command.`;
             appendBotMsg(msg);
-            speakText("OmniPack AI ek multi-phone e-commerce order sync app hai jo Gmail se Amazon, Flipkart aur Meesho ke orders nikalta hai, 4 by 6 shipping slip download karta hai, asli net profit batata hai, aur return fraud se bachata hai.");
+            speakText(`OmniPack AI supports Meesho, Amazon, Flipkart, and D2C Website, showing only live data for ${APP_DATA.sellerName}. Currently active: ${platList}.`);
             return;
           }
 
-          const fallback = `🤖 Main aapki sun raha hoon! Abhi store mein <strong>${APP_DATA.totalOrders} orders</strong> hain aur net profit <strong>₹${APP_DATA.netProfit}</strong> hai. Aap bol sakte hain: <em>"Profit nikalo"</em>, <em>"Slip download karo"</em>, ya <em>"Sab order pack karo"</em>.`;
+          const fallback = `I am monitoring <strong>${APP_DATA.totalOrders} orders</strong> on <strong>${APP_DATA.activePlatforms.join(", ")}</strong> with a net profit of <strong>₹${APP_DATA.netProfit}</strong>. Try saying: <em>"Calculate profit"</em>, <em>"Download slip"</em>, or <em>"Pack all orders"</em>.`;
           appendBotMsg(fallback);
-          speakText(`Abhi store mein ${APP_DATA.totalOrders} orders hain aur net profit ${APP_DATA.netProfit} rupaye hai. Aap profit nikalo, slip download karo, ya sab order pack karo bol sakte hain.`);
+          speakText(`I am monitoring ${APP_DATA.totalOrders} orders with a net profit of ${APP_DATA.netProfit} rupees. You can say calculate profit, download slip, or pack all orders.`);
         }
 
         function toggleAutoVoice() {
@@ -1481,11 +1685,11 @@ def render_floating_left_robot_copilot(
           const btn = document.getElementById("autoVoiceBtn");
           if (autoVoiceEnabled) {
             btn.classList.add("active");
-            btn.innerText = "🎙️ Auto Voice: ON";
+            btn.innerText = "Auto Voice: ON";
             startSingleListen();
           } else {
             btn.classList.remove("active");
-            btn.innerText = "🎙️ Auto Voice: OFF";
+            btn.innerText = "Auto Voice: OFF";
             if (recognition) { recognition.stop(); recognition = null; }
           }
         }
@@ -1493,7 +1697,7 @@ def render_floating_left_robot_copilot(
         function startSingleListen() {
           const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
           if (!SpeechRec) {
-            appendBotMsg("Voice recognition ke liye Chrome ya Android browser use karein, ya neeche type karein.");
+            appendBotMsg("Please use Chrome or Android Browser for voice recognition, or type your command below.");
             return;
           }
           if (isSpeaking) return;
@@ -1510,18 +1714,18 @@ def render_floating_left_robot_copilot(
           const micBtn = document.getElementById("micBtn");
           const stateLbl = document.getElementById("voiceStateLbl");
           micBtn.classList.add("listening");
-          stateLbl.innerText = "🔴 Listening... Bolein (Profit / Download / Pack)...";
+          stateLbl.innerText = "Listening... Speak your command...";
 
           recognition.onresult = (event) => {
             const transcript = event.results[0][0].transcript;
             micBtn.classList.remove("listening");
-            stateLbl.innerText = `Watching ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Net Profit`;
+            stateLbl.innerText = `${APP_DATA.activePlatforms.join(", ")} • ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Profit`;
             processCommand(transcript);
           };
 
           recognition.onerror = (e) => {
             micBtn.classList.remove("listening");
-            stateLbl.innerText = `Watching ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Net Profit`;
+            stateLbl.innerText = `${APP_DATA.activePlatforms.join(", ")} • ${APP_DATA.totalOrders} Orders • ₹${APP_DATA.netProfit} Profit`;
             recognition = null;
             if (autoVoiceEnabled && e.error === "no-speech") {
               setTimeout(() => startSingleListen(), 500);
@@ -1546,11 +1750,11 @@ def render_floating_left_robot_copilot(
     """
 
     final_widget_html = robot_widget_template.replace("__APP_DATA_JSON__", context_json)
-    components.html(final_widget_html, height=468)
+    components.html(final_widget_html, height=78)
 
 
 # ==============================================================================
-# CRISP LIGHT EXECUTIVE CSS (OVERRIDES DARK MODE ON ALL INPUTS & ALERTS)
+# CRISP LIGHT EXECUTIVE CSS
 # ==============================================================================
 def inject_custom_css():
     render_html("""
@@ -1573,7 +1777,11 @@ def inject_custom_css():
             font-weight: 800 !important;
         }
 
-        /* Force Crisp Light Surfaces on Native Streamlit Inputs, Selectboxes & TextAreas */
+        div[data-testid="stCaptionContainer"] p {
+            color: #334155 !important;
+            font-weight: 700 !important;
+        }
+
         div[data-baseweb="select"] > div,
         div[data-baseweb="input"] > div,
         div[data-baseweb="textarea"] > div,
@@ -1584,19 +1792,45 @@ def inject_custom_css():
             border-radius: 10px !important;
             font-weight: 700 !important;
         }
+        div[data-baseweb="popover"],
+        div[data-baseweb="popover"] > div,
+        ul[role="listbox"],
+        li[role="option"] {
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+        }
+        li[role="option"]:hover,
+        li[aria-selected="true"] {
+            background-color: #EFF6FF !important;
+            color: #1D4ED8 !important;
+        }
 
-        /* Force Crisp Light Surfaces on Streamlit Alerts (st.info / st.success / st.warning) */
-        div[data-testid="stAlert"] {
+        section[data-testid="stFileUploaderDropzone"] {
+            background-color: #F8FAFC !important;
+            border: 1.5px dashed #2563EB !important;
+            border-radius: 12px !important;
+        }
+        section[data-testid="stFileUploaderDropzone"] span,
+        section[data-testid="stFileUploaderDropzone"] small,
+        section[data-testid="stFileUploaderDropzone"] div {
+            color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+
+        div[data-testid="stAlert"],
+        div[data-testid="stNotification"],
+        div[role="alert"] {
             background-color: #EFF6FF !important;
             border: 1.5px solid #93C5FD !important;
             border-radius: 12px !important;
         }
-        div[data-testid="stAlert"] p, div[data-testid="stAlert"] div {
+        div[data-testid="stAlert"] *,
+        div[data-testid="stNotification"] *,
+        div[role="alert"] * {
             color: #1E3A8A !important;
             font-weight: 700 !important;
         }
 
-        /* Force Clean Light Expanders */
         details[data-testid="stExpander"] {
             background-color: #FFFFFF !important;
             border: 1.5px solid #CBD5E1 !important;
@@ -1608,15 +1842,14 @@ def inject_custom_css():
             font-weight: 800 !important;
         }
 
-        /* Primary Sapphire Buttons */
         .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
             background: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%) !important;
             color: #FFFFFF !important;
             font-weight: 800 !important;
-            font-size: 0.90rem !important;
+            font-size: 0.88rem !important;
             border: none !important;
             border-radius: 12px !important;
-            padding: 0.54rem 1rem !important;
+            padding: 0.52rem 0.90rem !important;
             box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25) !important;
             transition: all 0.2s ease !important;
         }
@@ -1630,14 +1863,12 @@ def inject_custom_css():
             box-shadow: 0 8px 18px rgba(37, 99, 235, 0.35) !important;
         }
 
-        /* Sidebar Light Theme */
         section[data-testid="stSidebar"] {
             background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%) !important;
             border-right: 1.5px solid #CBD5E1;
             box-shadow: 4px 0 20px rgba(15, 23, 42, 0.06);
         }
 
-        /* Sidebar Robot Animation Keyframes */
         .bot-float-anim {
             animation: sideBotFloat 2.2s ease-in-out infinite;
             transform-origin: center bottom;
@@ -1663,7 +1894,6 @@ def inject_custom_css():
             48% { transform: scaleY(0.12); }
         }
 
-        /* Tabs Bar */
         button[data-baseweb="tab"] {
             font-weight: 800 !important;
             font-size: 0.90rem !important;
@@ -1674,7 +1904,6 @@ def inject_custom_css():
             border-bottom-color: #2563EB !important;
         }
 
-        /* Hero Header */
         .hero-header {
             background: #FFFFFF;
             border: 1.5px solid #DBEAFE;
@@ -1742,12 +1971,11 @@ def inject_custom_css():
             font-weight: 800;
         }
 
-        /* KPI Cards */
         .kpi-card {
             background: #FFFFFF;
             border: 1.5px solid #E2E8F0;
             border-radius: 18px;
-            padding: 16px 16px;
+            padding: 15px 14px;
             margin-bottom: 10px;
             box-shadow: 0 8px 20px rgba(15, 23, 42, 0.05);
             transition: transform 0.2s ease, border-color 0.2s ease;
@@ -1757,20 +1985,25 @@ def inject_custom_css():
             border-color: #2563EB;
         }
         .kpi-icon-badge {
-            width: 38px;
-            height: 38px;
-            border-radius: 11px;
+            width: 36px;
+            height: 36px;
+            border-radius: 10px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            font-size: 1.15rem;
+            font-size: 1.1rem;
             margin-bottom: 8px;
         }
-        .kpi-val { font-size: 1.75rem; font-weight: 900; color: #0F172A; line-height: 1.15; }
-        .kpi-label { font-size: 0.84rem; color: #334155; font-weight: 800; margin-top: 4px; }
-        .kpi-delta { font-size: 0.78rem; color: #059669; font-weight: 700; margin-top: 4px; line-height: 1.3; }
+        .kpi-val {
+            font-size: clamp(1.28rem, 2.1vw, 1.72rem);
+            font-weight: 900;
+            color: #0F172A;
+            line-height: 1.15;
+            white-space: nowrap;
+        }
+        .kpi-label { font-size: 0.82rem; color: #334155; font-weight: 800; margin-top: 4px; }
+        .kpi-delta { font-size: 0.76rem; color: #059669; font-weight: 700; margin-top: 4px; line-height: 1.3; }
 
-        /* Order Cards */
         .order-card {
             background: #FFFFFF;
             border: 1.5px solid #E2E8F0;
@@ -1813,7 +2046,6 @@ def inject_custom_css():
         .b-rto-high { background: #FEF3C7; color: #B45309; border: 1px solid #F59E0B; }
         .b-status { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; }
 
-        /* Promo Banner (Fixed White Pill Text Visibility) */
         .promo-banner {
             margin-top: 26px;
             background: linear-gradient(135deg, #2563EB 0%, #4F46E5 65%, #0EA5E9 100%);
@@ -1829,7 +2061,7 @@ def inject_custom_css():
 
         .custom-footer {
             margin-top: 14px;
-            margin-bottom: 72px;
+            margin-bottom: 84px;
             background: #FFFFFF;
             border: 1.5px solid #CBD5E1;
             border-radius: 18px;
@@ -1862,36 +2094,41 @@ def inject_custom_css():
 # ==============================================================================
 # HEADER & FOOTER RENDERERS
 # ==============================================================================
-def render_header(active_devices: int = 3):
+def render_header(active_devices: int = 1, active_platforms: list[str] = None, seller_label: str = ""):
+    if not active_platforms:
+        active_platforms = ["Meesho"]
     logo_svg = get_3d_logo_svg(74)
+    plat_pills = "".join([f'<span class="channel-pill">{html.escape(p)}</span>' for p in active_platforms])
+    id_badge = f'<span class="channel-pill" style="background:#EEF2FF;border-color:#A5B4FC;color:#3730A3;">ID: {html.escape(seller_label)}</span>' if seller_label else ""
     render_html(f"""
         <div class="hero-header">
             <div class="brand-wrap">
                 <div>{logo_svg}</div>
                 <div>
                     <div class="brand-title">OmniPack <span>AI</span></div>
-                    <div class="brand-sub">Multi-Channel Order Sync • Gmail Order Parser • Left-Side 3D Voice Copilot</div>
+                    <div class="brand-sub">Private Seller Workspace • Meesho, Amazon, Flipkart & D2C Order Sync</div>
                 </div>
             </div>
             <div class="pill-row">
-                <span class="status-pill">● {active_devices} Phones Synced Live</span>
-                <span class="channel-pill">Amazon</span>
-                <span class="channel-pill">Flipkart</span>
-                <span class="channel-pill">Meesho</span>
-                <span class="channel-pill">D2C Web</span>
+                {id_badge}
+                <span class="status-pill">● {active_devices} Device(s) Live</span>
+                {plat_pills}
             </div>
         </div>
     """)
 
 
-def render_footer():
-    render_html("""
+def render_footer(active_platforms: list[str] = None):
+    if not active_platforms:
+        active_platforms = ["Meesho"]
+    plat_label = ", ".join(active_platforms)
+    render_html(f"""
         <div class="promo-banner">
             <div style="display:flex;align-items:center;gap:14px;">
                 <div style="font-size:2rem;color:#FFFFFF;">📈</div>
                 <div>
-                    <div style="font-size:1.18rem;font-weight:900;color:#FFFFFF;">Grow Your Business with OmniPack AI</div>
-                    <div style="font-size:0.86rem;color:#E0F2FE;font-weight:700;">Smart • Fast • Reliable — Gmail Auto-Parser + Voice Auto-Action Robot</div>
+                    <div style="font-size:1.18rem;font-weight:900;color:#FFFFFF;">Grow Your {html.escape(plat_label)} Business with OmniPack AI</div>
+                    <div style="font-size:0.86rem;color:#E0F2FE;font-weight:700;">Meesho • Amazon • Flipkart • D2C Website — All Supported in Your Private Account</div>
                 </div>
             </div>
             <div style="background:#FFFFFF;color:#2563EB;padding:8px 16px;border-radius:999px;font-weight:900;font-size:0.85rem;box-shadow:0 4px 10px rgba(0,0,0,0.12);">
@@ -1901,13 +2138,13 @@ def render_footer():
         <div class="custom-footer">
             <div class="footer-grid">
                 <div>
-                    <strong style="color:#2563EB !important;font-size:0.98rem;">OmniPack AI</strong> — Intelligent Multi-Phone E-Commerce Operations & Gmail Parser Suite<br>
+                    <strong style="color:#2563EB !important;font-size:0.98rem;">OmniPack AI</strong> — Multi-Channel E-Commerce Operations & Order Parser Suite<br>
                     <span>© 2026 OmniPack Technologies. All Rights Reserved.</span>
                 </div>
                 <div class="footer-badges">
                     <span>🤖 Left-Side 3D Voice Robot</span>
-                    <span>📧 Gmail Order Parser</span>
-                    <span>🔒 PBKDF2-SHA256 Encrypted</span>
+                    <span>📧 CSV & Gmail Parser</span>
+                    <span>🔒 Private User ID Isolation</span>
                 </div>
             </div>
         </div>
@@ -1972,25 +2209,23 @@ def handle_gmail_login(gmail_addr: str, seller_name: str, store_title: str):
 
 
 def render_auth_screen():
-    render_header(active_devices=3)
+    render_header(active_devices=1, active_platforms=["Meesho", "Amazon", "Flipkart", "D2C Web"])
 
     col_left, col_right = st.columns([1.15, 1], gap="large")
 
     with col_left:
         render_html("""
             <div class="order-card" style="padding:22px;">
-                <h2 style="margin-top:0;color:#2563EB !important;font-size:1.50rem;">One Unified Alert Across Every Phone in Your Team</h2>
+                <h2 style="margin-top:0;color:#2563EB !important;font-size:1.50rem;">Private Multi-Phone Workspace for Your Seller ID</h2>
                 <p style="color:#334155;line-height:1.65;font-size:0.96rem;">
-                    No complicated marketplace API approvals needed. OmniPack AI reads your incoming
-                    <strong style="color:#0F172A;">Amazon, Flipkart, Meesho, and Website order emails</strong> via Gmail Parser and pushes
-                    an instant card with <strong style="color:#2563EB;">Product Photo</strong>,
-                    <strong style="color:#2563EB;">Ready 4×6 Shipping Slip</strong>, <strong style="color:#059669;">Net Profit</strong>, and
-                    <strong style="color:#2563EB;">OmniBot Voice AI</strong> across every connected phone.
+                    Sign in with your own <strong style="color:#0F172A;">Gmail or Seller ID</strong> to get a 100% private workspace showing only
+                    <strong style="color:#2563EB;">your live orders, catalog photos, 4×6 thermal slips, and net profit</strong> across
+                    <strong>Meesho, Amazon, Flipkart, and D2C Website</strong>.
                 </p>
                 <ul style="color:#1E293B;line-height:2;font-size:0.94rem;">
-                    <li><strong style="color:#2563EB;">Gmail Auto-Order Parser:</strong> Automatically converts order emails into live packing cards.</li>
+                    <li><strong style="color:#2563EB;">Strict ID Isolation:</strong> Each login ID sees only its own live orders and catalog—never mixed with other users.</li>
+                    <li><strong style="color:#2563EB;">All 4 Channels Supported:</strong> Operate Meesho alone or enable Amazon, Flipkart, and D2C Website anytime.</li>
                     <li><strong style="color:#2563EB;">Left-Side 3D Voice Robot:</strong> Speak hands-free to calculate profit, download slips, or pack orders.</li>
-                    <li><strong style="color:#2563EB;">Multi-Phone Team Sync:</strong> When one phone marks an order <em>Packed</em>, every phone updates instantly.</li>
                     <li><strong style="color:#2563EB;">Return-Fraud Proof Vault:</strong> Save barcode-linked packing photos & videos before courier handover.</li>
                 </ul>
             </div>
@@ -2007,26 +2242,26 @@ def render_auth_screen():
         with auth_tab1:
             render_html("""
                 <div class="order-card" style="padding:14px 16px;margin-bottom:10px;">
-                    <div style="font-size:1.05rem;font-weight:900;color:#2563EB;">Continue with Gmail Account</div>
+                    <div style="font-size:1.05rem;font-weight:900;color:#2563EB;">Continue with Your Gmail ID</div>
                     <div style="font-size:0.84rem;color:#475569;margin-top:3px;">
-                        Sign in with your Gmail ID. Your session stays locked in even if you refresh the page.
+                        Opens your private workspace with your own live orders. Stays signed in across page refreshes.
                     </div>
                 </div>
             """)
 
             with st.form("gmail_login_form"):
                 g_email = st.text_input("Enter Your Gmail Address", placeholder="yourname@gmail.com")
-                g_name = st.text_input("Your Name (Optional for first-time login)", placeholder="e.g., Satyam")
-                g_store = st.text_input("Store Name (Optional)", placeholder="e.g., OmniStore India")
+                g_name = st.text_input("Your Name (Optional for first-time login)", placeholder="e.g., Nafish")
+                g_store = st.text_input("Store Name (Optional)", placeholder="e.g., Zariya Store")
                 g_submit = st.form_submit_button("G  Continue with Gmail", use_container_width=True)
                 if g_submit:
                     handle_gmail_login(g_email, g_name, g_store)
 
         with auth_tab2:
             with st.form("login_form"):
-                email = st.text_input("Seller Email", value="seller@omnipack.ai")
-                password = st.text_input("Password", type="password", value="Pack@2026")
-                submitted = st.form_submit_button("Sign In to OmniPack AI", use_container_width=True)
+                email = st.text_input("Seller Email (or Demo: seller@omnipack.ai)", placeholder="yourname@gmail.com")
+                password = st.text_input("Password", type="password", placeholder="Enter password")
+                submitted = st.form_submit_button("Sign In to Your Workspace", use_container_width=True)
                 if submitted:
                     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         cur = conn.cursor()
@@ -2045,18 +2280,18 @@ def render_auth_screen():
                         })
                         st.rerun()
                     else:
-                        st.error("Invalid email or password. Use demo credentials or sign in via Gmail.")
+                        st.error("Invalid email or password. Use Gmail Login or Create Account to start your private workspace.")
 
         with auth_tab3:
             with st.form("signup_form"):
-                full_name = st.text_input("Your Full Name", placeholder="e.g., Satyam Kumar")
-                store_name = st.text_input("Store / Brand Name", placeholder="e.g., UrbanCart India")
+                full_name = st.text_input("Your Full Name", placeholder="e.g., Nafish Reyaz")
+                store_name = st.text_input("Store / Brand Name", placeholder="e.g., Zariya Store")
                 new_email = st.text_input("Business / Gmail Email", placeholder="you@gmail.com")
                 new_pwd = st.text_input("Create Strong Password", type="password")
                 if new_pwd:
                     strength_lbl, strength_clr = password_strength(new_pwd)
                     render_html(f"<small>Password Strength: <strong style='color:{strength_clr};'>{strength_lbl}</strong></small>")
-                create_btn = st.form_submit_button("Register & Launch Workspace", use_container_width=True)
+                create_btn = st.form_submit_button("Register & Launch Private Workspace", use_container_width=True)
                 if create_btn:
                     if not (full_name.strip() and store_name.strip() and new_email.strip() and len(new_pwd) >= 6):
                         st.warning("Please fill all fields and use a password of at least 6 characters.")
@@ -2097,36 +2332,42 @@ def render_auth_screen():
             st.markdown(
                 """
                 **Security & Data Privacy Overview**
+                - **Private User ID Isolation:** Every seller account ID has its own separate database partition for orders, catalog photos, and profit records.
                 - **Persistent Refresh-Safe Login:** Cryptographic session tokens keep you signed in across page reloads until manual sign-out.
                 - **Encrypted Passwords:** Salted PBKDF2-HMAC-SHA256 hashing (120,000 iterations).
-                - **Gmail App Password Isolation:** Gmail credentials are never shared with third-party advertisers.
                 """
             )
 
-    render_footer()
+    render_footer(["Meesho", "Amazon", "Flipkart", "D2C Web"])
 
 
 # ==============================================================================
-# ORDER SIMULATOR HELPER
+# ORDER SIMULATOR HELPER (SCOPED TO LOGGED-IN USER_ID & ACTIVE PLATFORMS)
 # ==============================================================================
-def simulate_new_incoming_order():
+def simulate_new_incoming_order(active_platforms: list[str], user_id: int):
+    if not active_platforms:
+        active_platforms = ["Meesho"]
+
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         cur = conn.cursor()
-        cur.execute("SELECT sku, product_name, variant, icon_type, unit_cost, selling_price FROM inventory")
+        cur.execute("SELECT sku, product_name, variant, icon_type, unit_cost, selling_price FROM inventory WHERE user_id = ?", (user_id,))
         items = cur.fetchall()
-        if not items:
-            return
-        sku, prod, var, icon, u_cost, s_price = random.choice(items)
-        platform = random.choice(["Amazon", "Flipkart", "Meesho", "D2C Website"])
-        prefix = {"Amazon": "AMZ", "Flipkart": "FLK", "Meesho": "MSH", "D2C Website": "WEB"}[platform]
+        if items:
+            sku, prod, var, icon, u_cost, s_price = random.choice(items)
+        else:
+            sku, prod, var, icon, u_cost, s_price = (
+                "SKU-MSH-101", "Kids Full Sleeve Printed Winter Set", "Navy • 4-5 Yrs", "kids", 210.0, 499.0
+            )
+        platform = random.choice(active_platforms)
+        prefix = {"Meesho": "MSH", "Amazon": "AMZ", "Flipkart": "FLK", "D2C Website": "WEB"}[platform]
         order_id = f"{prefix}-{random.randint(10000, 99999)}"
-        awb = f"AWB{random.randint(10000000, 99999999)}IN"
+        awb = f"DLV{random.randint(10000000, 99999999)}IN"
         qty = random.choice([1, 1, 2])
         total_sell = round(s_price * qty, 2)
         total_cost = round(u_cost * qty, 2)
-        pack_cost = 20.0
-        fee = round(total_sell * (0.09 if platform == "Meesho" else 0.14 if platform in ("Amazon", "Flipkart") else 0.03), 2)
-        gst = round(total_sell * 0.085, 2)
+        pack_cost = 18.0
+        fee = 0.0 if platform == "Meesho" else round(total_sell * (0.14 if platform in ("Amazon", "Flipkart") else 0.03), 2)
+        gst = round(total_sell * 0.05, 2)
         pay_mode = random.choice(["Prepaid", "COD"])
         rto = "High RTO" if (pay_mode == "COD" and platform == "D2C Website") else ("Medium" if pay_mode == "COD" else "Low")
         cust, city, pin = random.choice([
@@ -2138,58 +2379,54 @@ def simulate_new_incoming_order():
         cur.execute(
             """
             INSERT OR IGNORE INTO orders (
-                order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                user_id, order_id, awb_number, platform, sku, product_name, variant, icon_type,
                 qty, customer_name, city, pincode, payment_mode, selling_price,
                 product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
                 status, packed_by, proof_recorded, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                order_id, awb, platform, sku, prod, var, icon,
+                user_id, order_id, awb, platform, sku, prod, var, icon,
                 qty, cust, city, pin, pay_mode, total_sell,
                 total_cost, pack_cost, fee, gst, rto,
                 "New Alert", "Unassigned", 0, datetime.now().strftime("%Y-%m-%d %H:%M"),
             ),
         )
         cur.execute(
-            "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), last_synced = ? WHERE sku = ?",
-            (qty, datetime.now().strftime("%Y-%m-%d %H:%M"), sku),
+            "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?), last_synced = ? WHERE user_id = ? AND sku = ?",
+            (qty, datetime.now().strftime("%Y-%m-%d %H:%M"), user_id, sku),
         )
         conn.commit()
 
 
 # ==============================================================================
-# MAIN AUTHENTICATED APPLICATION WORKSPACE
+# MAIN AUTHENTICATED APPLICATION WORKSPACE (100% SCOPED TO CURRENT USER_ID)
 # ==============================================================================
 def render_workspace():
     user = st.session_state["user"]
+    user_id = int(user["id"])
+    ensure_user_workspace(user_id)
 
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
         cur = conn.cursor()
-        cur.execute("SELECT id, device_name, role, phone_model, status, last_ping FROM devices")
+        cur.execute("SELECT id, device_name, role, phone_model, status, last_ping FROM devices WHERE user_id = ?", (user_id,))
         devices = cur.fetchall()
 
     active_device_names = [d[1] for d in devices] if devices else ["Phone #1 • Owner Master"]
     default_phone = st.session_state.get("selected_phone", active_device_names[0])
 
-    # Handle Server-Side Voice Actions triggered by Left-Side 3D Robot Copilot
-    last_action_feedback = ""
-    try:
-        bot_cmd = st.query_params.get("bot_cmd")
-    except Exception:
-        bot_cmd = None
-
-    if bot_cmd:
-        clean_cmd = str(bot_cmd).strip()
-        try:
-            del st.query_params["bot_cmd"]
-        except Exception:
-            pass
-        if clean_cmd:
-            last_action_feedback = execute_robot_server_command(clean_cmd, default_phone)
+    # Default Active Seller Accounts: Meesho ON by default; Amazon, Flipkart & D2C ready to toggle ON anytime
+    if "acc_meesho" not in st.session_state:
+        st.session_state["acc_meesho"] = True
+    if "acc_amazon" not in st.session_state:
+        st.session_state["acc_amazon"] = False
+    if "acc_flipkart" not in st.session_state:
+        st.session_state["acc_flipkart"] = False
+    if "acc_web" not in st.session_state:
+        st.session_state["acc_web"] = False
 
     # --------------------------------------------------------------------------
-    # SIDEBAR: BRAND + MOVING 3D ROBOT BADGE + MULTI-PHONE SYNC
+    # SIDEBAR: LOGGED-IN USER ID + ALL 4 MARKETPLACE SWITCHES + TEAM PHONES
     # --------------------------------------------------------------------------
     with st.sidebar:
         render_html(f"""
@@ -2202,24 +2439,52 @@ def render_workspace():
             </div>
         """)
 
-        # Animated 3D Glossy White-Cyan Robot inside Left Sidebar as well
         render_html(f"""
             <div style="display:flex;align-items:center;gap:10px;background:#F8FAFC;border:1.5px solid #93C5FD;border-radius:16px;padding:8px 10px;margin-bottom:10px;">
-                {get_glossy_3d_robot_svg(58)}
+                {get_glossy_3d_robot_svg(54)}
                 <div>
-                    <div style="font-size:0.92rem;font-weight:900;color:#2563EB;">OmniBot 3D Voice</div>
-                    <div style="font-size:0.75rem;color:#059669;font-weight:800;">● Active on Bottom-Left</div>
-                    <div style="font-size:0.72rem;color:#475569;">Speak to download slips, pack orders & check profit</div>
+                    <div style="font-size:0.90rem;font-weight:900;color:#2563EB;">OmniBot 3D Voice</div>
+                    <div style="font-size:0.74rem;color:#059669;font-weight:800;">● Active on Bottom-Left</div>
+                    <div style="font-size:0.71rem;color:#475569;">Speak to download slips, pack orders & check profit</div>
                 </div>
             </div>
         """)
 
-        st.markdown(f"**👤 {user['full_name']}**")
+        st.markdown(f"**👤 {user['full_name']}** (`Seller ID #{user_id}`)")
         st.caption(f"📧 {user['email']}")
 
-        if st.button("⚡ Simulate Incoming Live Order", use_container_width=True):
-            simulate_new_incoming_order()
-            st.toast("New order pushed to all connected phones with Photo + 4x6 Slip!", icon="📦")
+        st.markdown("---")
+        st.markdown("**🏪 My Active Seller Accounts**")
+        st.caption("All 4 channels are active & ready. Tick the accounts you use:")
+        use_meesho = st.checkbox("Meesho Supplier", key="acc_meesho")
+        use_amazon = st.checkbox("Amazon Seller", key="acc_amazon")
+        use_flipkart = st.checkbox("Flipkart Seller", key="acc_flipkart")
+        use_web = st.checkbox("D2C Website", key="acc_web")
+
+        active_platforms = []
+        if use_meesho:
+            active_platforms.append("Meesho")
+        if use_amazon:
+            active_platforms.append("Amazon")
+        if use_flipkart:
+            active_platforms.append("Flipkart")
+        if use_web:
+            active_platforms.append("D2C Website")
+        if not active_platforms:
+            active_platforms = ["Meesho"]
+
+        st.markdown("---")
+        if st.button(f"⚡ Add Test {active_platforms[0]} Order", use_container_width=True):
+            simulate_new_incoming_order(active_platforms, user_id)
+            st.toast(f"New {active_platforms[0]} order pushed to your live workspace!", icon="📦")
+            st.rerun()
+
+        if st.button("🗑️ Clear My Orders (Start Fresh)", use_container_width=True):
+            with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+                conn.execute("DELETE FROM orders WHERE user_id = ?", (user_id,))
+                conn.execute("DELETE FROM proof_logs WHERE user_id = ?", (user_id,))
+                conn.commit()
+            st.toast("Your workspace orders cleared! Ready for your live orders.", icon="🧹")
             st.rerun()
 
         st.markdown("---")
@@ -2245,12 +2510,35 @@ def render_workspace():
             logout_persistent_session()
             st.rerun()
 
-    render_header(active_devices=len(devices))
+    # Handle Server-Side Voice Actions triggered by Left-Side 3D Robot Copilot
+    last_action_feedback = ""
+    try:
+        bot_cmd = st.query_params.get("bot_cmd")
+    except Exception:
+        bot_cmd = None
 
+    if bot_cmd:
+        clean_cmd = str(bot_cmd).strip()
+        try:
+            del st.query_params["bot_cmd"]
+        except Exception:
+            pass
+        if clean_cmd:
+            last_action_feedback = execute_robot_server_command(clean_cmd, default_phone, active_platforms, user_id)
+
+    render_header(active_devices=len(devices), active_platforms=active_platforms, seller_label=user["email"])
+
+    # Query ONLY data belonging to the currently logged-in user_id!
     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
-        orders_df = pd.read_sql_query("SELECT * FROM orders ORDER BY id DESC", conn)
-        inv_df = pd.read_sql_query("SELECT * FROM inventory ORDER BY stock_qty ASC", conn)
-        proofs_df = pd.read_sql_query("SELECT * FROM proof_logs ORDER BY id DESC", conn)
+        user_orders_df = pd.read_sql_query("SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC", conn, params=(user_id,))
+        inv_df = pd.read_sql_query("SELECT * FROM inventory WHERE user_id = ? ORDER BY stock_qty ASC", conn, params=(user_id,))
+        proofs_df = pd.read_sql_query("SELECT * FROM proof_logs WHERE user_id = ? ORDER BY id DESC", conn, params=(user_id,))
+
+    # Filter Orders strictly to the User's Enabled Seller Accounts
+    if not user_orders_df.empty:
+        orders_df = user_orders_df[user_orders_df["platform"].isin(active_platforms)].copy()
+    else:
+        orders_df = user_orders_df.copy()
 
     if not orders_df.empty:
         orders_df["net_profit"] = (
@@ -2262,6 +2550,12 @@ def render_workspace():
         ).round(2)
     else:
         orders_df["net_profit"] = []
+
+    sku_photo_map = {}
+    if not inv_df.empty and "image_b64" in inv_df.columns:
+        for _, ir in inv_df.iterrows():
+            if ir["image_b64"]:
+                sku_photo_map[ir["sku"]] = ir["image_b64"]
 
     total_orders = len(orders_df)
     pending_pack = len(orders_df[orders_df["status"] == "New Alert"]) if total_orders else 0
@@ -2275,8 +2569,8 @@ def render_workspace():
             <div class="kpi-card">
                 <div class="kpi-icon-badge" style="background:#DBEAFE;color:#2563EB;">🛒</div>
                 <div class="kpi-val">{total_orders}</div>
-                <div class="kpi-label">Unified Orders</div>
-                <div class="kpi-delta">↑ Synced across {len(devices)} phones</div>
+                <div class="kpi-label">{html.escape(' & '.join(active_platforms))} Orders</div>
+                <div class="kpi-delta">↑ Live for {html.escape(user['full_name'])}</div>
             </div>
         """)
     with k2:
@@ -2311,10 +2605,10 @@ def render_workspace():
 
     tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "📲 Live Order Feed",
-        "📧 Gmail Order Parser",
+        "📧 Order CSV & Gmail Parser",
         "🏷️ SKU Batch & 4×6 Slips",
         "🎥 Return-Fraud Vault",
-        "🔄 Inventory & Profit",
+        "🔄 Catalog, Photos & Profit",
         "🛡️ About & Security",
     ])
 
@@ -2322,16 +2616,24 @@ def render_workspace():
     # TAB 1: LIVE MULTI-PHONE ORDER FEED + MANUAL ORDER ENTRY
     # --------------------------------------------------------------------------
     with tab1:
-        with st.expander("➕ Add Real Incoming Order Manually (Amazon / Flipkart / Meesho / Website)"):
+        with st.expander(f"➕ Add Real Incoming Order Manually ({' / '.join(active_platforms)})"):
             with st.form("manual_order_form"):
                 mc1, mc2, mc3 = st.columns(3)
                 with mc1:
-                    m_plat = st.selectbox("Marketplace", ["Meesho", "Amazon", "Flipkart", "D2C Website"])
-                    m_oid = st.text_input("Order ID", value=f"ORD-{random.randint(10000,99999)}")
-                    m_awb = st.text_input("AWB / Tracking No.", value=f"AWB{random.randint(1000000,9999999)}IN")
+                    m_plat = st.selectbox("Marketplace", active_platforms)
+                    default_prefix = {"Meesho": "MSH", "Amazon": "AMZ", "Flipkart": "FLK", "D2C Website": "WEB"}.get(active_platforms[0], "MSH")
+                    m_oid = st.text_input("Order / Sub-Order ID", value=f"{default_prefix}-{random.randint(10000,99999)}")
+                    m_awb = st.text_input("AWB / Tracking No.", value=f"DLV{random.randint(1000000,9999999)}IN")
                 with mc2:
-                    sku_list = inv_df["sku"].tolist() if not inv_df.empty else ["SKU-LED-300"]
-                    m_sku = st.selectbox("Select Product SKU", sku_list)
+                    if not inv_df.empty:
+                        sku_list = inv_df["sku"].tolist()
+                        m_sku = st.selectbox("Select Product SKU", sku_list)
+                        m_custom_prod = ""
+                        m_custom_price = 0.0
+                    else:
+                        m_sku = st.text_input("Product SKU", value="SKU-MSH-101")
+                        m_custom_prod = st.text_input("Product Title", placeholder="e.g., Kids Printed Jacket")
+                        m_custom_price = st.number_input("Selling Price (₹)", min_value=1.0, value=499.0)
                     m_qty = st.number_input("Quantity", min_value=1, max_value=50, value=1)
                     m_pay = st.selectbox("Payment Mode", ["Prepaid", "COD"])
                 with mc3:
@@ -2343,51 +2645,63 @@ def render_workspace():
                     if not (m_cust.strip() and m_city.strip() and m_pin.strip()):
                         st.warning("Please enter Customer Name, City, and Pincode.")
                     else:
-                        sku_row = inv_df[inv_df["sku"] == m_sku].iloc[0]
-                        t_sell = round(float(sku_row["selling_price"]) * m_qty, 2)
-                        t_cost = round(float(sku_row["unit_cost"]) * m_qty, 2)
-                        fee = round(t_sell * (0.09 if m_plat == "Meesho" else 0.14 if m_plat in ("Amazon", "Flipkart") else 0.03), 2)
-                        gst = round(t_sell * 0.085, 2)
+                        if not inv_df.empty:
+                            sku_row = inv_df[inv_df["sku"] == m_sku].iloc[0]
+                            p_title = sku_row["product_name"]
+                            p_var = sku_row["variant"]
+                            p_icon = sku_row["icon_type"]
+                            t_sell = round(float(sku_row["selling_price"]) * m_qty, 2)
+                            t_cost = round(float(sku_row["unit_cost"]) * m_qty, 2)
+                        else:
+                            p_title = m_custom_prod.strip() or f"{m_plat} Product"
+                            p_var = "Standard"
+                            p_icon = "led"
+                            t_sell = round(float(m_custom_price) * m_qty, 2)
+                            t_cost = round(t_sell * 0.45, 2)
+
+                        fee = 0.0 if m_plat == "Meesho" else round(t_sell * (0.14 if m_plat in ("Amazon", "Flipkart") else 0.03), 2)
+                        gst = round(t_sell * 0.05, 2)
                         rto = "High RTO" if (m_pay == "COD" and m_plat == "D2C Website") else ("Medium" if m_pay == "COD" else "Low")
                         try:
                             with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                                 conn.execute(
                                     """
                                     INSERT INTO orders (
-                                        order_id, awb_number, platform, sku, product_name, variant, icon_type,
+                                        user_id, order_id, awb_number, platform, sku, product_name, variant, icon_type,
                                         qty, customer_name, city, pincode, payment_mode, selling_price,
                                         product_cost, packaging_cost, platform_fee, gst_amount, rto_risk,
                                         status, packed_by, proof_recorded, created_at
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                     """,
                                     (
-                                        m_oid.strip(), m_awb.strip(), m_plat, m_sku,
-                                        sku_row["product_name"], sku_row["variant"], sku_row["icon_type"],
+                                        user_id, m_oid.strip(), m_awb.strip(), m_plat, m_sku.strip(),
+                                        p_title, p_var, p_icon,
                                         int(m_qty), m_cust.strip(), m_city.strip(), m_pin.strip(), m_pay,
-                                        t_sell, t_cost, 20.0, fee, gst, rto,
+                                        t_sell, t_cost, 18.0, fee, gst, rto,
                                         "New Alert", "Unassigned", 0, datetime.now().strftime("%Y-%m-%d %H:%M"),
                                     ),
                                 )
                                 conn.execute(
-                                    "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?) WHERE sku = ?",
-                                    (int(m_qty), m_sku),
+                                    "UPDATE inventory SET stock_qty = MAX(0, stock_qty - ?) WHERE user_id = ? AND sku = ?",
+                                    (int(m_qty), user_id, m_sku.strip()),
                                 )
                                 conn.commit()
                             st.success(f"Order {m_oid} pushed live to all phones!")
                             st.rerun()
                         except sqlite3.IntegrityError:
-                            st.error("This Order ID already exists.")
+                            st.error("This Order ID already exists in your account.")
 
         f1, f2, f3 = st.columns([1, 1, 1.4])
         with f1:
-            plat_filter = st.selectbox("Filter Marketplace", ["All Channels", "Amazon", "Flipkart", "Meesho", "D2C Website"])
+            plat_options = ["All Active Channels"] + active_platforms
+            plat_filter = st.selectbox("Filter Channel", plat_options)
         with f2:
             status_filter = st.selectbox("Filter Status", ["All Statuses", "New Alert", "Packed", "Dispatched"])
         with f3:
-            search_q = st.text_input("Search Order ID, AWB, SKU, or City", placeholder="e.g., MSH-90481 or Bengaluru")
+            search_q = st.text_input("Search Order ID, AWB, SKU, or City", placeholder="e.g., MSH-90481 or Ranchi")
 
         filtered = orders_df.copy()
-        if plat_filter != "All Channels":
+        if plat_filter != "All Active Channels":
             filtered = filtered[filtered["platform"] == plat_filter]
         if status_filter != "All Statuses":
             filtered = filtered[filtered["status"] == status_filter]
@@ -2401,7 +2715,10 @@ def render_workspace():
             ]
 
         if filtered.empty:
-            st.info("No orders match the current filter. Use Gmail Order Parser or click 'Simulate Incoming Live Order' in the sidebar!")
+            st.info(
+                f"Your private workspace ({user['email']}) currently has 0 live orders for {', '.join(active_platforms)}. "
+                "Import your real CSV/Gmail orders in the next tab, add an order above, or click 'Add Test Order' in the sidebar!"
+            )
         else:
             for _, row in filtered.iterrows():
                 plat_cls = {
@@ -2409,7 +2726,7 @@ def render_workspace():
                     "Flipkart": "b-flipkart",
                     "Meesho": "b-meesho",
                     "D2C Website": "b-web",
-                }.get(row["platform"], "b-web")
+                }.get(row["platform"], "b-meesho")
 
                 rto_badge = (
                     '<span class="badge b-rto-high">⚠️ High RTO Risk</span>'
@@ -2425,12 +2742,13 @@ def render_workspace():
                 sale_box_cls = "sale-box-blue" if row["rto_risk"] == "High RTO" else "sale-box-green"
                 sale_txt_clr = "#1D4ED8" if row["rto_risk"] == "High RTO" else "#047857"
                 card_tag = "Top Seller" if row["qty"] >= 2 else "Verified SKU"
+                real_photo = sku_photo_map.get(row["sku"], "")
 
                 render_html(f"""
                     <div class="order-card">
                         <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;">
                             <div style="display:flex;gap:14px;align-items:center;flex:1;min-width:260px;">
-                                {get_product_card_visual(row['icon_type'], card_tag)}
+                                {get_product_card_visual(row['icon_type'], card_tag, real_photo)}
                                 <div>
                                     <div style="margin-bottom:5px;">
                                         <span class="badge {plat_cls}">{html.escape(row['platform'])}</span>
@@ -2469,7 +2787,7 @@ def render_workspace():
                 with b1:
                     slip_html = generate_4x6_slip_html([row.to_dict()], user["store_name"])
                     st.download_button(
-                        label="🖨️ Download 4×6 Slip",
+                        label="🖨️ 4×6 Slip",
                         data=slip_html,
                         file_name=f"Slip_4x6_{row['order_id']}.html",
                         mime="text/html",
@@ -2480,24 +2798,24 @@ def render_workspace():
                     if st.button("✅ Mark Packed", key=f"pack_{row['order_id']}", use_container_width=True):
                         with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
-                                "UPDATE orders SET status = 'Packed', packed_by = ? WHERE order_id = ?",
-                                (current_phone, row["order_id"]),
+                                "UPDATE orders SET status = 'Packed', packed_by = ? WHERE user_id = ? AND order_id = ?",
+                                (current_phone, user_id, row["order_id"]),
                             )
                             conn.commit()
                         st.toast(f"{row['order_id']} marked Packed across all phones!", icon="✅")
                         st.rerun()
                 with b3:
-                    if st.button("🚚 Dispatch Handover", key=f"disp_{row['order_id']}", use_container_width=True):
+                    if st.button("🚚 Dispatch", key=f"disp_{row['order_id']}", use_container_width=True):
                         with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
-                                "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE order_id = ?",
-                                (current_phone, row["order_id"]),
+                                "UPDATE orders SET status = 'Dispatched', packed_by = ? WHERE user_id = ? AND order_id = ?",
+                                (current_phone, user_id, row["order_id"]),
                             )
                             conn.commit()
                         st.toast(f"{row['order_id']} handed over to courier!", icon="🚚")
                         st.rerun()
                 with b4:
-                    with st.expander("📲 WhatsApp / Telegram Card"):
+                    with st.expander("📲 Share Alert Card"):
                         wa_msg = (
                             f"📦 *NEW ORDER ALERT ({row['platform']})*\n"
                             f"Order ID: `{row['order_id']}` | AWB: `{row['awb_number']}`\n"
@@ -2509,14 +2827,14 @@ def render_workspace():
                         st.code(wa_msg, language="markdown")
 
     # --------------------------------------------------------------------------
-    # TAB 2: REAL GMAIL ORDER EMAIL PARSER
+    # TAB 2: MULTI-CHANNEL CSV IMPORTER & REAL GMAIL ORDER EMAIL PARSER
     # --------------------------------------------------------------------------
     with tab2:
-        render_html("""
+        render_html(f"""
             <div class="order-card" style="padding:18px 20px;">
-                <div style="font-size:1.25rem;font-weight:900;color:#2563EB;">📧 Real Gmail Order Email Parser (Zero Marketplace API Needed)</div>
+                <div style="font-size:1.25rem;font-weight:900;color:#2563EB;">📧 Multi-Channel CSV & Gmail Order Parser ({html.escape(', '.join(active_platforms))})</div>
                 <div style="font-size:0.88rem;color:#334155;margin-top:4px;">
-                    Automatically reads incoming order emails from <strong>Amazon, Flipkart, Meesho, and your Website</strong>, extracts Order ID, SKU, Product Photo, Customer Address, and pushes live cards to all connected phones.
+                    Import real orders for <strong>Meesho, Amazon, Flipkart, or D2C Website</strong> via CSV export, email text paste, or live Gmail Inbox scan.
                 </div>
             </div>
         """)
@@ -2524,8 +2842,22 @@ def render_workspace():
         gp_col1, gp_col2 = st.columns([1, 1.15], gap="large")
 
         with gp_col1:
-            st.markdown("### 1. Live Gmail Inbox Auto-Sync (IMAP)")
-            st.caption("Enter your seller Gmail and 16-character Google App Password to scan your real inbox for new orders.")
+            st.markdown("### 1. Upload Marketplace Order CSV")
+            st.caption("Supports Meesho Supplier CSV, Amazon Order Report CSV, Flipkart CSV, or D2C Website CSV exports.")
+            csv_channel = st.selectbox("Select CSV Marketplace", ["Meesho", "Amazon", "Flipkart", "D2C Website"])
+            channel_csv = st.file_uploader("Upload Order CSV File (.csv)", type=["csv"], key="msh_csv_up")
+            if channel_csv is not None:
+                if st.button(f"📥 Import {csv_channel} Orders from CSV", use_container_width=True):
+                    cnt, msg_out = import_channel_csv_orders(channel_csv, csv_channel, user_id)
+                    if cnt > 0:
+                        st.success(msg_out)
+                        st.rerun()
+                    else:
+                        st.info(msg_out)
+
+            st.markdown("---")
+            st.markdown("### 2. Live Gmail Inbox Auto-Sync (IMAP)")
+            st.caption(f"Scans your Gmail inbox for {', '.join(active_platforms)} order emails.")
             with st.form("gmail_imap_form"):
                 imap_email = st.text_input("Seller Gmail Address", value=user["email"])
                 imap_app_pwd = st.text_input("16-Digit Google App Password", type="password", placeholder="xxxx xxxx xxxx xxxx")
@@ -2534,29 +2866,20 @@ def render_workspace():
                     if not (imap_email.strip() and imap_app_pwd.strip()):
                         st.warning("Please enter both your Gmail address and 16-digit Google App Password.")
                     else:
-                        with st.spinner("Scanning Gmail inbox for Amazon, Flipkart & Meesho order emails..."):
-                            cnt, msg_out = fetch_real_gmail_orders(imap_email, imap_app_pwd, scan_limit)
+                        with st.spinner(f"Scanning Gmail inbox for {', '.join(active_platforms)} order emails..."):
+                            cnt, msg_out = fetch_real_gmail_orders(imap_email, imap_app_pwd, active_platforms, user_id, scan_limit)
                         if cnt > 0:
                             st.success(msg_out)
                             st.rerun()
                         else:
                             st.info(msg_out)
 
-            with st.expander("ℹ️ How to get a 16-Digit Google App Password in 30 Seconds"):
-                st.markdown(
-                    """
-                    1. Open your **Google Account → Security → 2-Step Verification** (ensure it is ON).
-                    2. Scroll down to **App passwords**, select **Mail**, and click **Generate**.
-                    3. Copy the 16-letter code and paste it above—OmniPack AI will safely read order alerts without needing marketplace developer API approvals.
-                    """
-                )
-
         with gp_col2:
-            st.markdown("### 2. Instant Order Email Text Parser (Test or Paste Any Email)")
-            st.caption("Paste the text of any Amazon, Flipkart, or Meesho order email below—the parser will extract all fields and create a live order card immediately.")
+            st.markdown("### 3. Instant Order Email / Message Text Parser")
+            st.caption("Paste any Meesho, Amazon, Flipkart, or D2C order email/SMS below to auto-extract fields and create a live order card.")
 
             sample_choice = st.selectbox(
-                "Load Sample Order Email to Test Parser",
+                "Load Sample Order Email to Test",
                 [
                     "Custom Paste (Type or Paste Below)",
                     "Sample Meesho Order Email",
@@ -2568,7 +2891,7 @@ def render_workspace():
                 "Custom Paste (Type or Paste Below)": "",
                 "Sample Meesho Order Email": (
                     "Congratulations! You have received a new order from Meesho Supplier Panel.\n"
-                    "Order ID: MSH-98241\n"
+                    "Sub Order ID: MSH-98241\n"
                     "AWB: DLV99283711IN\n"
                     "Product: Warm White Curtain String LED Lights (3x3m) | SKU: SKU-LED-300\n"
                     "Quantity: 2\n"
@@ -2580,41 +2903,41 @@ def render_workspace():
                 "Sample Amazon Order Email": (
                     "Amazon Seller Central - Sold, Ship Now!\n"
                     "Order ID: AMZ-408-9182\n"
-                    "Tracking AWB: AMZ77412908IN\n"
-                    "Item: Men Quilted Windproof Bomber Winter Jacket (SKU-JKT-804)\n"
-                    "Qty: 1 | Price: Rs. 999 | Prepaid\n"
-                    "Buyer: Neha Singh | City: Patna, Bihar - 800001"
+                    "AWB: AMZ77412908IN\n"
+                    "Product: Men Quilted Windproof Bomber Winter Jacket | SKU: SKU-JKT-804\n"
+                    "Quantity: 1 | Price: ₹999 | Prepaid\n"
+                    "Customer Name: Neha Singh | City: Patna, Bihar - 800001"
                 ),
                 "Sample Flipkart Order Email": (
                     "Flipkart Seller Hub: New Order Alert\n"
                     "Order ID: FLK-OD88210\n"
                     "AWB: FMP55192034IN\n"
-                    "Product: Artificial Areca Palm Indoor Plant with Pot (SKU-PLT-012)\n"
+                    "Product: Artificial Areca Palm Indoor Plant with Pot | SKU: SKU-PLT-012\n"
                     "Quantity: 1 | Amount: ₹599 | COD\n"
-                    "Customer: Rohit Das | City: Kolkata, WB - 700091"
+                    "Customer Name: Rohit Das | City: Kolkata, WB - 700091"
                 ),
             }
 
             raw_email_input = st.text_area(
-                "Order Email Content",
+                "Order Email / Notification Content",
                 value=sample_texts[sample_choice],
-                height=190,
-                placeholder="Paste your order notification email text here...",
+                height=210,
+                placeholder="Paste your order notification text here...",
             )
 
-            if st.button("⚡ Parse Email & Push Live Order Card", use_container_width=True):
+            if st.button("⚡ Parse & Push Live Order Card", use_container_width=True):
                 if not raw_email_input.strip():
-                    st.warning("Please paste an order email or select a sample email above.")
+                    st.warning("Please paste an order message or select a sample above.")
                 else:
-                    parsed_data = parse_order_email_text(raw_email_input)
-                    if save_parsed_order_to_db(parsed_data):
+                    parsed_data = parse_order_email_text(raw_email_input, user_id, active_platforms=active_platforms)
+                    if save_parsed_order_to_db(parsed_data, user_id):
                         st.success(
                             f"✅ Parsed **{parsed_data['platform']}** Order **`{parsed_data['order_id']}`** "
-                            f"({parsed_data['product_name']} × {parsed_data['qty']}) and pushed to Live Order Feed!"
+                            f"({parsed_data['product_name']} × {parsed_data['qty']}) and pushed to your Live Order Feed!"
                         )
                         st.rerun()
                     else:
-                        st.warning(f"Order `{parsed_data['order_id']}` is already imported in your Live Order Feed.")
+                        st.warning(f"Order `{parsed_data['order_id']}` is already in your Live Order Feed.")
 
     # --------------------------------------------------------------------------
     # TAB 3: SMART SKU BATCHING & BULK 4x6 SLIP STUDIO
@@ -2625,14 +2948,14 @@ def render_workspace():
 
         pending_df = orders_df[orders_df["status"].isin(["New Alert", "Packed"])]
         if pending_df.empty:
-            st.success("All orders are already dispatched!")
+            st.success("All orders in your active channels are already dispatched!")
         else:
             grouped = (
                 pending_df.groupby(["sku", "product_name", "variant"], as_index=False)
                 .agg(
                     Total_Orders=("order_id", "count"),
                     Total_Units_To_Pick=("qty", "sum"),
-                    Platforms=("platform", lambda x: ", ".join(sorted(set(x)))),
+                    Channel=("platform", lambda x: ", ".join(sorted(set(x)))),
                 )
                 .sort_values(by="Total_Units_To_Pick", ascending=False)
             )
@@ -2660,7 +2983,7 @@ def render_workspace():
             if order_choices:
                 selected_oid = st.selectbox("Select Order ID / Scan AWB", order_choices)
                 sel_row = orders_df[orders_df["order_id"] == selected_oid].iloc[0]
-                st.info(f"**AWB:** {sel_row['awb_number']} | **Item:** {sel_row['product_name']} (Qty: {sel_row['qty']})")
+                st.info(f"AWB: {sel_row['awb_number']} | Item: {sel_row['product_name']} (Qty: {sel_row['qty']})")
 
                 proof_mode = st.radio("Capture Method", ["Upload Packing Video / Photo File", "Live Smartphone Camera Snapshot"], horizontal=True)
                 uploaded_proof = None
@@ -2675,10 +2998,11 @@ def render_workspace():
                     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         conn.execute(
                             """
-                            INSERT INTO proof_logs (order_id, awb_number, proof_type, file_name, recorded_by, notes, timestamp)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            INSERT INTO proof_logs (user_id, order_id, awb_number, proof_type, file_name, recorded_by, notes, timestamp)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
+                                user_id,
                                 selected_oid,
                                 sel_row["awb_number"],
                                 proof_mode,
@@ -2688,10 +3012,12 @@ def render_workspace():
                                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                             ),
                         )
-                        conn.execute("UPDATE orders SET proof_recorded = 1 WHERE order_id = ?", (selected_oid,))
+                        conn.execute("UPDATE orders SET proof_recorded = 1 WHERE user_id = ? AND order_id = ?", (user_id, selected_oid))
                         conn.commit()
                     st.success(f"Packing proof archived for {selected_oid} ({sel_row['awb_number']})!")
                     st.rerun()
+            else:
+                st.info("No active orders in your account yet. Add or import an order in Live Order Feed first.")
 
         with c_right:
             st.markdown("**Archived Return-Claim Evidence Logs**")
@@ -2705,33 +3031,45 @@ def render_workspace():
                 )
 
     # --------------------------------------------------------------------------
-    # TAB 5: CROSS-PLATFORM AUTO INVENTORY SYNC & PROFIT ANALYTICS
+    # TAB 5: CATALOG WITH REAL PRODUCT PHOTO UPLOAD + PROFIT BREAKDOWN
     # --------------------------------------------------------------------------
     with tab5:
-        st.subheader("Real-Time Inventory Control & Channel Profit Breakdown")
+        st.subheader("My Product Catalog (Real Photo Upload), Stock & Profit Breakdown")
 
-        with st.expander("➕ Add New Product / SKU to Catalog"):
+        with st.expander("➕ Add New Product / Upload Real Product Photo", expanded=inv_df.empty):
             with st.form("add_sku_form"):
                 sc1, sc2 = st.columns(2)
                 with sc1:
-                    new_sku = st.text_input("SKU Code", placeholder="e.g., SKU-LMP-501")
-                    new_pname = st.text_input("Product Title", placeholder="e.g., Wooden Wall Sconce LED Night Lamp")
-                    new_var = st.text_input("Variant (Color / Size)", placeholder="e.g., Warm Walnut • 12W")
+                    new_sku = st.text_input("SKU Code", placeholder="e.g., SKU-MSH-501")
+                    new_pname = st.text_input("Product Title", placeholder="e.g., Kids Winter Fleece Hoodie Set")
+                    new_var = st.text_input("Variant (Color / Size)", placeholder="e.g., Navy Blue • 4-5 Yrs")
+                    real_img_file = st.file_uploader("Upload Real Product Photo (JPG/PNG)", type=["jpg", "jpeg", "png"])
                 with sc2:
-                    new_icon = st.selectbox("Visual Category Icon", ["led", "plant", "jacket", "kids"])
-                    new_stock = st.number_input("Initial Stock Qty", min_value=1, max_value=10000, value=20)
-                    new_ucost = st.number_input("Product Manufacturing / Buy Cost (₹)", min_value=1.0, value=220.0)
-                    new_sprice = st.number_input("Marketplace Selling Price (₹)", min_value=1.0, value=549.0)
-                if st.form_submit_button("Save SKU to Catalog", use_container_width=True):
+                    new_icon = st.selectbox("Fallback Category Icon", ["led", "plant", "jacket", "kids"])
+                    new_stock = st.number_input("Initial Stock Qty", min_value=1, max_value=10000, value=25)
+                    new_ucost = st.number_input("Product Cost (₹)", min_value=1.0, value=220.0)
+                    new_sprice = st.number_input("Selling Price (₹)", min_value=1.0, value=499.0)
+                if st.form_submit_button("Save Product & Photo to My Catalog", use_container_width=True):
                     if new_sku.strip() and new_pname.strip():
+                        img_b64_str = ""
+                        if real_img_file is not None:
+                            img_b64_str = base64.b64encode(real_img_file.read()).decode("ascii")
                         with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
-                                "INSERT OR REPLACE INTO inventory VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, ?)",
+                                """
+                                INSERT OR REPLACE INTO inventory (
+                                    user_id, sku, product_name, variant, icon_type, image_b64, stock_qty,
+                                    unit_cost, selling_price, amazon_active, flipkart_active,
+                                    meesho_active, web_active, last_synced
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, ?)
+                                """,
                                 (
+                                    user_id,
                                     new_sku.strip().upper(),
                                     new_pname.strip(),
                                     new_var.strip() or "Standard",
                                     new_icon,
+                                    img_b64_str,
                                     int(new_stock),
                                     float(new_ucost),
                                     float(new_sprice),
@@ -2739,52 +3077,56 @@ def render_workspace():
                                 ),
                             )
                             conn.commit()
-                        st.success(f"SKU {new_sku.upper()} added!")
+                        st.success(f"Product {new_sku.upper()} saved to your private catalog!")
                         st.rerun()
 
-        for _, item in inv_df.iterrows():
-            low_tag = "🔴 LOW STOCK" if item["stock_qty"] <= 5 else "🟢 HEALTHY"
-            render_html(f"""
-                <div class="order-card" style="padding:14px 16px;margin-bottom:8px;">
-                    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
-                        <div>
-                            <strong style="font-size:1.02rem;color:#0F172A;">{html.escape(item['product_name'])}</strong>
-                            <span class="badge b-flipkart" style="margin-left:6px;">{html.escape(item['sku'])}</span>
-                            <div style="font-size:0.84rem;color:#334155;margin-top:4px;font-weight:700;">
-                                {html.escape(item['variant'])} • Cost: <strong>₹{item['unit_cost']:.0f}</strong> •
-                                Price: <strong style="color:#059669 !important;">₹{item['selling_price']:.0f}</strong> • {low_tag}
+        if inv_df.empty:
+            st.info("Your private product catalog is empty. Add your products and photos above so every incoming order card shows your real product image!")
+        else:
+            for _, item in inv_df.iterrows():
+                low_tag = "🔴 LOW STOCK" if item["stock_qty"] <= 5 else "🟢 HEALTHY"
+                has_photo_tag = "📸 Real Photo Attached" if item.get("image_b64") else "🎨 Default Icon"
+                render_html(f"""
+                    <div class="order-card" style="padding:14px 16px;margin-bottom:8px;">
+                        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+                            <div>
+                                <strong style="font-size:1.02rem;color:#0F172A;">{html.escape(item['product_name'])}</strong>
+                                <span class="badge b-flipkart" style="margin-left:6px;">{html.escape(item['sku'])}</span>
+                                <div style="font-size:0.84rem;color:#334155;margin-top:4px;font-weight:700;">
+                                    {html.escape(item['variant'])} • Cost: <strong>₹{item['unit_cost']:.0f}</strong> •
+                                    Price: <strong style="color:#059669 !important;">₹{item['selling_price']:.0f}</strong> • {low_tag} • {has_photo_tag}
+                                </div>
+                            </div>
+                            <div style="font-size:0.84rem;color:#2563EB;font-weight:800;">
+                                Stock: {int(item['stock_qty'])} Units
                             </div>
                         </div>
-                        <div style="font-size:0.84rem;color:#2563EB;font-weight:800;">
-                            Stock: {int(item['stock_qty'])} Units
-                        </div>
                     </div>
-                </div>
-            """)
+                """)
 
-            ic1, ic2 = st.columns([1.2, 1])
-            with ic1:
-                new_qty = st.number_input(
-                    f"Warehouse Stock ({item['sku']})",
-                    min_value=0,
-                    max_value=5000,
-                    value=int(item["stock_qty"]),
-                    key=f"qty_{item['sku']}",
-                )
-            with ic2:
-                st.write("")
-                if st.button(f"🔄 Update {item['sku']}", key=f"sync_{item['sku']}", use_container_width=True):
-                    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
-                        conn.execute(
-                            "UPDATE inventory SET stock_qty = ?, last_synced = ? WHERE sku = ?",
-                            (int(new_qty), datetime.now().strftime("%Y-%m-%d %H:%M"), item["sku"]),
-                        )
-                        conn.commit()
-                    st.toast(f"Stock updated to {new_qty}!", icon="🔄")
-                    st.rerun()
+                ic1, ic2 = st.columns([1.2, 1])
+                with ic1:
+                    new_qty = st.number_input(
+                        f"Warehouse Stock ({item['sku']})",
+                        min_value=0,
+                        max_value=5000,
+                        value=int(item["stock_qty"]),
+                        key=f"qty_{item['sku']}",
+                    )
+                with ic2:
+                    st.write("")
+                    if st.button(f"🔄 Update {item['sku']}", key=f"sync_{item['sku']}", use_container_width=True):
+                        with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+                            conn.execute(
+                                "UPDATE inventory SET stock_qty = ?, last_synced = ? WHERE user_id = ? AND sku = ?",
+                                (int(new_qty), datetime.now().strftime("%Y-%m-%d %H:%M"), user_id, item["sku"]),
+                            )
+                            conn.commit()
+                        st.toast(f"Stock updated to {new_qty}!", icon="🔄")
+                        st.rerun()
 
         st.markdown("---")
-        st.markdown("### Channel-Wise Net Profit & Sales Breakdown")
+        st.markdown("### Active Channel Net Profit & Sales Breakdown")
         if not orders_df.empty:
             ch_profit = orders_df.groupby("platform", as_index=False).agg(
                 Orders=("order_id", "count"),
@@ -2811,6 +3153,8 @@ def render_workspace():
                         </div>
                     </div>
                 """)
+        else:
+            st.info("No order revenue data yet. Import or add your orders to view live net profit breakdown.")
 
     # --------------------------------------------------------------------------
     # TAB 6: ABOUT, PRIVACY POLICY, TERMS & SECURITY CENTER
@@ -2823,14 +3167,13 @@ def render_workspace():
             st.markdown(
                 """
                 ### About OmniPack AI
-                **OmniPack AI** is engineered specifically for modern multi-channel e-commerce sellers operating across
-                **Amazon, Flipkart, Meesho, and Direct-to-Consumer (D2C) websites** without requiring complex marketplace developer APIs.
+                **OmniPack AI** is a multi-channel e-commerce order synchronization, 4×6 thermal label, and seller protection hub built for **Meesho, Amazon, Flipkart, and D2C Website** sellers.
 
-                **Core Mission:**
-                - **Left-Side 3D Voice Copilot (OmniBot AI):** Floating white-and-cyan 3D robot watches live orders, answers app questions, calculates profit, downloads 4×6 slips/reports, and updates packing statuses automatically via voice commands.
-                - **Gmail Order Email Parser:** Automatically converts order confirmation emails into visual packing alerts across all connected phones.
-                - **Eliminate Packing Mistakes:** Every incoming order alert displays the exact product visual, SKU, color/size variant, and a print-ready 4×6 thermal shipping label.
-                - **Protect Seller Margins:** Built-in net-profit calculation, high-RTO COD risk detection, and timestamped packing video/photo logs safeguard sellers against false returns.
+                **Core Capabilities:**
+                - **Private Seller ID Isolation:** Each logged-in seller account displays strictly its own live orders, product photos, connected phones, and profit reports.
+                - **All 4 Channels Supported:** Operate 100% on Meesho or toggle on Amazon, Flipkart, and D2C Website anytime from the left sidebar.
+                - **Left-Side 3D Voice Copilot (OmniBot AI):** Floating 3D assistant monitors your live orders, calculates net profit, downloads 4×6 slips/reports, and updates packing statuses via voice commands.
+                - **CSV & Gmail Order Parser:** Automatically converts order CSV exports and notification emails into visual packing alerts across all connected phones.
                 """
             )
 
@@ -2838,10 +3181,10 @@ def render_workspace():
             st.markdown(
                 """
                 ### Privacy Policy (Effective 2026)
-                1. **Data Collection Scope:** OmniPack AI processes order emails, SKU catalog details, shipping labels, and packing proof media strictly to fulfill seller operations.
+                1. **Account Data Isolation:** OmniPack AI partitions workspace records by authenticated Seller ID so no seller ever sees another seller's orders or catalog.
                 2. **Customer PII Protection:** Buyer names, addresses, and phone numbers are used solely for generating 4×6 shipping slips and courier handover manifests.
                 3. **Zero Third-Party Monetization:** We never sell, rent, or share seller sales figures, supplier costs, or customer records with third-party advertisers.
-                4. **User Rights (DPDP & GDPR Compliance):** Sellers retain full ownership of their workspace records and may export or permanently delete their account data at any time.
+                4. **User Rights (DPDP & GDPR Compliance):** Sellers retain full ownership of their workspace records and may clear or delete their data at any time.
                 """
             )
 
@@ -2849,7 +3192,7 @@ def render_workspace():
             st.markdown(
                 """
                 ### Terms of Service
-                1. **Authorized Seller Email Use:** Sellers must connect only authorized Gmail accounts receiving their own legitimate marketplace order notifications.
+                1. **Authorized Seller Use:** Sellers must upload or connect only authorized order files and Gmail accounts belonging to their own business.
                 2. **Packing Proof Integrity:** Video and photographic evidence stored in the Return-Fraud Vault must accurately reflect actual dispatched items.
                 3. **Service Availability:** OmniPack AI provides real-time multi-device synchronization; sellers should maintain regular backups of thermal manifests and accounting exports.
                 """
@@ -2864,7 +3207,7 @@ def render_workspace():
                 if st.form_submit_button("Update Account Password", use_container_width=True):
                     with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                         cur = conn.cursor()
-                        cur.execute("SELECT pwd_hash, salt FROM users WHERE id = ?", (user["id"],))
+                        cur.execute("SELECT pwd_hash, salt FROM users WHERE id = ?", (user_id,))
                         row_u = cur.fetchone()
                     if not row_u or not verify_password(cur_p, row_u[0], row_u[1]):
                         st.error("Current password is incorrect.")
@@ -2873,27 +3216,27 @@ def render_workspace():
                     else:
                         nh, ns = hash_password(new_p)
                         with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
-                            conn.execute("UPDATE users SET pwd_hash = ?, salt = ? WHERE id = ?", (nh, ns, user["id"]))
+                            conn.execute("UPDATE users SET pwd_hash = ?, salt = ? WHERE id = ?", (nh, ns, user_id))
                             conn.commit()
                         st.success("Password updated securely with PBKDF2-SHA256 encryption!")
 
             st.markdown("### Register Additional Team Phone")
             with st.form("add_phone_form"):
-                d_name = st.text_input("Phone Label", placeholder="e.g., Phone #4 • Evening Shift Packer")
+                d_name = st.text_input("Phone Label", placeholder="e.g., Phone #2 • Packing Desk")
                 d_role = st.text_input("Assigned Role", placeholder="e.g., Slip Printing & Packing")
                 d_model = st.text_input("Device Info", value="Android 15 • 5G")
                 if st.form_submit_button("Connect Phone to Workspace", use_container_width=True):
                     if d_name.strip():
                         with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
                             conn.execute(
-                                "INSERT INTO devices (device_name, role, phone_model, status, last_ping) VALUES (?, ?, ?, ?, ?)",
-                                (d_name.strip(), d_role.strip() or "Team Member", d_model.strip(), "Online", datetime.now().strftime("%H:%M:%S")),
+                                "INSERT INTO devices (user_id, device_name, role, phone_model, status, last_ping) VALUES (?, ?, ?, ?, ?, ?)",
+                                (user_id, d_name.strip(), d_role.strip() or "Team Member", d_model.strip(), "Online", datetime.now().strftime("%H:%M:%S")),
                             )
                             conn.commit()
                         st.success(f"{d_name} connected to multi-phone sync!")
                         st.rerun()
 
-    render_footer()
+    render_footer(active_platforms)
 
     # Render Always-Active Bottom-Left Floating Glossy 3D White-Cyan Robot Copilot
     render_floating_left_robot_copilot(
@@ -2903,6 +3246,7 @@ def render_workspace():
         devices=devices,
         proofs_df=proofs_df,
         current_phone=current_phone,
+        active_platforms=active_platforms,
         last_action_feedback=last_action_feedback,
     )
 
